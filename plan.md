@@ -174,7 +174,8 @@ This laptop runs in `system76-power` **nvidia** graphics mode, so the COSMIC com
 - The settings say plainly that title, artist and length are sent to lrclib.net when lyrics are on.
 
 ### 4.4 Gemini text chat (`gemini::text`)
-- REST `streamGenerateContent` (server-sent events) with your API key from the keyring.
+- REST `streamGenerateContent` (server-sent events) with your API key from the keyring. The key is read and written through the Secret Service D-Bus API directly with zbus 6 (no extra keyring crate, which would pull in a second zbus).
+- On a rate limit (429), retry once with `fallback_model` and say so in the notch; a rejected key (400 `API_KEY_INVALID`, 401, 403) returns to the key page.
 - A system prompt describes the assistant's role and the available tools, plus the current context: song playing, current time and next event.
 - The **function calling** loop:
   1. The model returns a `functionCall`.
@@ -182,7 +183,7 @@ This laptop runs in `system76-power` **nvidia** graphics mode, so the COSMIC com
   3. Send back a `functionResponse`.
   4. The model continues its answer.
 - Render markdown-lite: bold, lists and code in a monospace block.
-- The model name is configurable. The default is Google's alias `gemini-flash-latest`, which always points at the current Flash model, so renames don't break us (an idea from Aya Notch). `gemini-flash-lite-latest` is the cheaper fallback when limits are hit.
+- The model name is configurable. The default is Google's alias `gemini-flash-lite-latest`, which always points at the current Flash-Lite model, so renames don't break us (an idea from Aya Notch). Measured 18 Dec 2026: Flash-Lite answers in 1.5–4 s, while `gemini-flash-latest` often answered 503 "high demand" only after 15–45 s, so it's opt-in. `gemini-3.1-flash-lite` is the fallback, used on 429, on 500/503/504, or when nothing arrives within 12 s; a stream silent for 30 s stops with an error.
 
 ### 4.5 Gemini voice (`gemini::live` + `audio`)
 - Connect to the **Gemini Live API** over WebSocket, using a native-audio Live model (check AI Studio for the current name). Language is fixed to English (`en-US`) in the speech config.
@@ -248,8 +249,9 @@ Rule: anything that **creates, sends or deletes** shows a confirm chip in the no
   - text uses COSMIC's foreground colour
 
 ### 4.11 Control service and shortcut (`ipc`)
-- Wayland doesn't let apps grab global hotkeys themselves. Instead, the notch exposes a D-Bus service, and a tiny CLI calls it:
-  - `cosmic-notch toggle` · `cosmic-notch gemini` · `cosmic-notch gemini --voice`
+- Wayland doesn't let apps grab global hotkeys themselves. Instead, a second run of the same binary passes its command to the running notch. GApplication does this over D-Bus (`HANDLES_COMMAND_LINE`), so no separate service is needed (built in phase 3):
+  - `cosmic-notch toggle` · `cosmic-notch gemini` · `cosmic-notch gemini --voice` (phase 4)
+- Opened by the shortcut, the notch grabs the keyboard briefly (`Exclusive`), then switches to `OnDemand`, so you can type at once and a click elsewhere still takes focus away and closes Gemini.
 - In **COSMIC Settings → Keyboard → Custom shortcuts**, bind:
   - `Super+G` → `cosmic-notch gemini`
   - `Super+Shift+G` → `cosmic-notch gemini --voice` (press to start; press again to stop)
@@ -333,8 +335,8 @@ lyrics = true
 lyrics_offset_ms = 0
 
 [gemini]
-model = "gemini-flash-latest"
-fallback_model = "gemini-flash-lite-latest"
+model = "gemini-flash-lite-latest"
+fallback_model = "gemini-3.1-flash-lite"
 live_model = "<live native-audio model name from AI Studio>"
 voice = "<voice name>"
 language = "en-US"         # English only for now
@@ -407,6 +409,7 @@ Enable PipeWire's `echo-cancel` module and select the echo-cancelled mic as defa
 - Media: **YT Music in the browser, and any other MPRIS player**. No like button.
 - Language: **English only** for now.
 - GPU: draw everything on the RTX via GTK4's renderer (3.2).
+- The assistant tab is called **AI** (tab "✦ AI", command `cosmic-notch ai`, `gemini` kept as an alias); it still says it runs on Google Gemini. Look: a gradient glow ring around the notch (calm while the tab is open, bright and turning while it thinks or answers, still visible when the notch is closed), a gradient greeting, ✦ answers, a gradient input outline and send button.
 - Aya Notch was studied for ideas (18 Dec 2026, `docs/aya-notch-study.md`). Taken: thin notch, idle slots, hover/click trigger, last tab, slim/card peeks, accent glow, lyrics offset, Gemini quick actions, `-latest` model aliases. Later: rotating glances, volume peek, file shelf, lyrics styles.
 
 ## 10. Open questions

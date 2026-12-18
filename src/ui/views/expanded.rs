@@ -1,11 +1,8 @@
 //! The open notch: a tab bar over a page stack. Only tabs that are built
-//! are shown, and with a single tab there is no tab bar at all. Calendar,
-//! Mail and Gemini join in their phases (plan.md section 5).
+//! are shown, and with a single tab there is no tab bar at all. Calendar
+//! and Mail join in phase 6 (plan.md section 5).
 
 use gtk::prelude::*;
-
-/// (name, title). Music is the only one built so far.
-pub const TABS: [(&str, &str); 1] = [("music", "Music")];
 
 pub const WIDTH: i32 = 600;
 
@@ -16,8 +13,8 @@ pub struct ExpandedView {
 }
 
 impl ExpandedView {
-    /// `music` is the Music tab's page.
-    pub fn new(music: &impl IsA<gtk::Widget>) -> Self {
+    /// `pages`: (name, title, page) in tab order.
+    pub fn new(pages: &[(&'static str, &'static str, gtk::Widget)]) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
         root.add_css_class("notch-expanded");
         root.set_margin_top(14);
@@ -36,12 +33,20 @@ impl ExpandedView {
         stack.set_vhomogeneous(false); // height follows the visible page
 
         let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
-        for (name, title) in TABS {
-            if name == "music" {
-                stack.add_named(music, Some(name));
-            }
+        for (name, title, page) in pages {
+            let name: &'static str = name;
+            stack.add_named(page, Some(name));
 
-            let b = gtk::ToggleButton::with_label(title);
+            // A title with markup (the AI tab's sparkle) gets a markup label.
+            let b = if title.contains('<') {
+                let l = gtk::Label::new(None);
+                l.set_markup(title);
+                let b = gtk::ToggleButton::new();
+                b.set_child(Some(&l));
+                b
+            } else {
+                gtk::ToggleButton::with_label(title)
+            };
             b.set_focus_on_click(false);
             if let Some(first) = buttons.first() {
                 b.set_group(Some(first));
@@ -56,7 +61,7 @@ impl ExpandedView {
             buttons.push(b);
         }
         buttons[0].set_active(true);
-        bar.set_visible(TABS.len() > 1);
+        bar.set_visible(pages.len() > 1);
 
         root.append(&bar);
         root.append(&stack);
@@ -78,6 +83,18 @@ impl ExpandedView {
 
     pub fn show_first_tab(&self) {
         self.buttons[0].set_active(true);
-        self.stack.set_visible_child_name(TABS[0].0);
+    }
+
+    pub fn show_tab(&self, name: &str) {
+        let names: Vec<String> = {
+            let pages = self.stack.pages();
+            (0..pages.n_items())
+                .filter_map(|i| pages.item(i).and_downcast::<gtk::StackPage>())
+                .map(|p| p.name().map(|n| n.to_string()).unwrap_or_default())
+                .collect()
+        };
+        if let Some(i) = names.iter().position(|n| n == name) {
+            self.buttons[i].set_active(true);
+        }
     }
 }

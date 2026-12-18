@@ -13,6 +13,28 @@ use serde::Deserialize;
 pub struct Config {
     pub notch: NotchConfig,
     pub media: MediaConfig,
+    pub gemini: GeminiConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GeminiConfig {
+    /// `-latest` aliases follow Google's renames (plan.md 4.4).
+    pub model: String,
+    /// Used once when the main model hits its limit; empty = no fallback.
+    pub fallback_model: String,
+    /// Keep the chat between sessions (last 40 turns, on disk).
+    pub save_history: bool,
+}
+
+impl Default for GeminiConfig {
+    fn default() -> Self {
+        Self {
+            model: "gemini-flash-lite-latest".into(),
+            fallback_model: "gemini-3.1-flash-lite".into(),
+            save_history: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -133,7 +155,13 @@ preferred_player = ""     # e.g. "chromium" or "firefox"; empty = whatever is pl
 lyrics = true             # sends title, artist, album and length to lrclib.net
 lyrics_offset_ms = 0      # raise if lyrics show too late, lower if too early
 
-# More settings ([gemini], [google]) arrive in later phases.
+[gemini]
+model = "gemini-flash-lite-latest"   # fast; "gemini-flash-latest" is smarter but often slow or busy
+fallback_model = "gemini-3.1-flash-lite"   # used when the main model is busy, slow or out of quota; "" = none
+save_history = false      # keep the chat between sessions (stored in ~/.local/share/cosmic-notch)
+
+# More settings ([google]) arrive in a later phase. The API key is never
+# stored here: the notch asks for it and keeps it in the system keyring.
 "#;
 
 pub fn dir() -> PathBuf {

@@ -2,9 +2,11 @@
 //! See plan.md for the full design; this is phase 1, the notch shell.
 
 mod config;
+mod gemini;
 mod lyrics;
 mod media;
 mod runtime;
+mod secrets;
 mod ui;
 
 use std::cell::RefCell;
@@ -18,17 +20,42 @@ thread_local! {
     static NOTCH: RefCell<Option<Rc<ui::notch::Notch>>> = const { RefCell::new(None) };
 }
 
+const USAGE: &str = "usage: cosmic-notch [toggle | ai]
+  (no command)  start the notch
+  toggle        open or close the notch
+  ai            open the AI tab, ready to type (bind to a COSMIC shortcut);
+                `gemini` works too";
+
 fn main() -> glib::ExitCode {
     // COSMIC_NOTCH_APP_ID lets a dev build run beside an installed one.
     let app_id = std::env::var("COSMIC_NOTCH_APP_ID").unwrap_or_else(|_| "org.cosmicnotch.Notch".into());
-    let app = gtk::Application::builder().application_id(app_id).build();
-    app.connect_activate(|app| {
-        // A second launch just activates the running instance.
-        NOTCH.with(|n| {
+    // A second `cosmic-notch …` hands its command to the running notch
+    // over D-Bus (GApplication does this), then exits.
+    let app = gtk::Application::builder()
+        .application_id(app_id)
+        .flags(gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    app.connect_command_line(|app, cmdline| {
+        let args: Vec<String> = cmdline.arguments().iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+        let notch = NOTCH.with(|n| {
             if n.borrow().is_none() {
                 n.replace(Some(ui::notch::Notch::new(app)));
             }
+            n.borrow().clone().expect("notch")
         });
+        match args.first().map(String::as_str) {
+            None => {}
+            Some("toggle") => notch.toggle(),
+            Some("ai" | "gemini") => notch.open_gemini(),
+            Some("-h" | "--help" | "help") => {
+                cmdline.print_literal(&format!("{USAGE}\n"));
+            }
+            Some(other) => {
+                cmdline.printerr_literal(&format!("unknown command {other:?}\n{USAGE}\n"));
+                return glib::ExitCode::FAILURE;
+            }
+        }
+        glib::ExitCode::SUCCESS
     });
-    app.run_with_args::<&str>(&[])
+    app.run()
 }

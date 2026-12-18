@@ -15,8 +15,10 @@ use super::shape::{Fill, Geom, NotchShape};
 use super::theme::{self, Theme};
 use super::views::expanded::{self, ExpandedView};
 use super::views::idle::IdleView;
+use super::views::gemini::GeminiView;
 use super::views::media::MediaView;
 use crate::config::{self, Config, NotchColor, OpenOn, Style};
+use crate::gemini::Context;
 use crate::lyrics::Lyrics;
 use crate::media::mpris::{self, Event};
 use crate::media::{Command, MediaState, Status};
@@ -30,6 +32,11 @@ const SHOULDER: f32 = 10.0;
 /// Fallback open height before the content has been measured.
 const EXPANDED_MIN_H: f32 = 120.0;
 const EXPANDED_RADIUS: f32 = 28.0;
+/// Tab title of the AI page (Pango markup: a purple sparkle).
+const AI_TAB_TITLE: &str = "<span foreground=\"#9B72CB\">✦</span> AI";
+/// How fast the AI glow turns while it works, degrees per second.
+const GLOW_SPEED: f32 = 140.0;
+
 /// Spring speed-up for `fast_animations`.
 const FAST: f32 = 2.0;
 /// How often the open Music tab updates its seek bar and lyrics.
@@ -89,6 +96,7 @@ pub struct Notch {
     idle: RefCell<IdleView>,
     expanded: ExpandedView,
     media: MediaView,
+    gemini: Rc<GeminiView>,
     css: gtk::CssProvider,
     /// Colours taken from the album art (seek bar, play button).
     tint_css: gtk::CssProvider,
@@ -103,6 +111,11 @@ pub struct Notch {
     placed_monitor: RefCell<Option<String>>,
 
     springs: RefCell<Springs>,
+    /// The AI glow around the pill, and its rotation (degrees).
+    glow: RefCell<Spring>,
+    glow_phase: Cell<f32>,
+    /// The AI is thinking or answering.
+    ai_busy: Cell<bool>,
     /// Height of the open notch: its content's natural height.
     expanded_h: Cell<f32>,
     ticking: Cell<bool>,
@@ -140,8 +153,33 @@ impl Notch {
         let (media_rx, media_cmd) = mpris::start(cfg.media.preferred_player.clone(), cfg.media.lyrics);
         let media = MediaView::new(media_cmd.clone());
 
+        // The Gemini view needs the notch (for context and resizing), which
+        // doesn't exist yet: it gets a handle that is filled in below.
+        let me: Rc<std::cell::OnceCell<std::rc::Weak<Notch>>> = Rc::default();
+        let gemini = {
+            let (m1, m2, m3) = (me.clone(), me.clone(), me.clone());
+            GeminiView::new(
+                cfg.gemini.clone(),
+                move || m1.get().and_then(|w| w.upgrade()).map(|n| n.gemini_context()).unwrap_or_default(),
+                move || {
+                    if let Some(n) = m2.get().and_then(|w| w.upgrade()) {
+                        n.retarget();
+                    }
+                },
+                move |busy| {
+                    if let Some(n) = m3.get().and_then(|w| w.upgrade()) {
+                        n.ai_busy.set(busy);
+                        n.update_glow();
+                    }
+                },
+            )
+        };
+
         let idle = IdleView::new();
-        let expanded = ExpandedView::new(&media.root);
+        let expanded = ExpandedView::new(&[
+            ("music", "Music", media.root.clone().upcast()),
+            ("gemini", AI_TAB_TITLE, gemini.root.clone().upcast()),
+        ]);
         expanded.root.set_can_target(false);
         let shape = NotchShape::new(&idle.root, &expanded.root);
         window.set_child(Some(&shape));
@@ -159,6 +197,7 @@ impl Notch {
             idle: RefCell::new(idle),
             expanded,
             media,
+            gemini,
             css,
             tint_css,
             cfg: RefCell::new(Config::default()),
@@ -168,6 +207,9 @@ impl Notch {
             pending_style: Cell::new(None),
             placed_monitor: RefCell::new(None),
             springs: RefCell::new(Springs::new(fast)),
+            glow: RefCell::new(Spring::smooth(0.0)),
+            glow_phase: Cell::new(0.0),
+            ai_busy: Cell::new(false),
             expanded_h: Cell::new(EXPANDED_MIN_H),
             ticking: Cell::new(false),
             open_timer: RefCell::new(None),
@@ -181,6 +223,7 @@ impl Notch {
             media_timer: RefCell::new(None),
         });
 
+        let _ = me.set(Rc::downgrade(&n));
         let t = n.theme.borrow().clone(); // release the borrow before apply_theme replaces it
         n.apply_theme(t);
         n.apply_config(cfg);
@@ -192,7 +235,20 @@ impl Notch {
         n.expanded.connect_tab_changed(move || {
             if let Some(n) = weak.upgrade() {
                 n.update_fill();
+                n.update_glow();
+                n.retarget(); // tabs differ in height
+                if n.on_gemini_tab() {
+                    n.gemini.focus();
+                }
             }
+        });
+        // Gemini stays open until Esc or a click elsewhere (focus moves away).
+        let weak = Rc::downgrade(&n);
+        n.window.connect_is_active_notify(move |win| {
+            if let Some(n) = weak.upgrade()
+                && !win.is_active() && n.state.get() == State::Expanded && n.on_gemini_tab() {
+                    n.collapse();
+                }
         });
         let weak = Rc::downgrade(&n);
         glib::spawn_future_local(async move {
@@ -243,6 +299,9 @@ impl Notch {
             idle.refresh(self.theme.borrow().military_time);
         }
 
+        if old.gemini != new.gemini {
+            self.gemini.set_config(new.gemini.clone());
+        }
         if old.media.preferred_player != new.media.preferred_player {
             let _ = self.media_cmd.send(Command::SetPreferred(new.media.preferred_player.clone()));
         }
@@ -301,6 +360,20 @@ impl Notch {
             (NotchColor::AccentSoft, _) => Fill::AccentSoft(accent),
         };
         self.shape.set_fill(fill);
+    }
+
+    /// Full glow while the AI works (even with the notch closed), a calm
+    /// one while its tab is open, none otherwise.
+    fn update_glow(self: &Rc<Self>) {
+        let target = if self.ai_busy.get() {
+            1.0
+        } else if self.state.get() == State::Expanded && self.on_gemini_tab() {
+            0.55
+        } else {
+            0.0
+        };
+        self.glow.borrow_mut().set_target(target);
+        self.start_ticking();
     }
 
     // ---- media ---------------------------------------------------------------
@@ -563,9 +636,17 @@ impl Notch {
             moving = true;
         }
 
+        // The glow turns while the AI works and stops when it's done.
+        let glow_moving = self.glow.borrow_mut().tick(dt);
+        let busy = self.ai_busy.get();
+        if busy {
+            self.glow_phase.set((self.glow_phase.get() + GLOW_SPEED * dt) % 360.0);
+        }
+        self.shape.set_glow(self.glow.borrow().value, self.glow_phase.get());
+
         self.shape.set_geom(self.geom());
         self.update_input_region();
-        moving
+        moving || glow_moving || busy
     }
 
     fn geom(&self) -> Geom {
@@ -618,6 +699,7 @@ impl Notch {
         self.expanded.root.set_can_target(true);
         self.start_media_timer();
         self.update_fill();
+        self.update_glow();
         self.retarget();
     }
 
@@ -632,6 +714,7 @@ impl Notch {
         self.idle.borrow().root.set_can_target(true);
         cancel(&self.media_timer); // nothing ticks while closed
         self.update_fill();
+        self.update_glow();
         self.retarget();
     }
 
@@ -699,7 +782,8 @@ impl Notch {
 
     fn on_leave(self: &Rc<Self>) {
         cancel(&self.open_timer);
-        if self.state.get() != State::Expanded {
+        // The Gemini tab doesn't close when the pointer wanders off.
+        if self.state.get() != State::Expanded || self.on_gemini_tab() {
             return;
         }
         cancel(&self.close_timer);
@@ -711,6 +795,55 @@ impl Notch {
             }
         });
         self.close_timer.replace(Some(id));
+    }
+}
+
+impl Notch {
+    fn on_gemini_tab(&self) -> bool {
+        self.expanded.current_tab().as_deref() == Some("gemini")
+    }
+
+    /// Opens the notch on the Gemini tab, ready to type (`cosmic-notch gemini`).
+    pub fn open_gemini(self: &Rc<Self>) {
+        self.expand();
+        self.expanded.show_tab("gemini");
+        // Hovering never takes the keyboard, but a shortcut means "I want to
+        // type": grab it briefly, then fall back to normal focus handling so
+        // a click elsewhere still moves focus away (and closes Gemini).
+        self.window.set_keyboard_mode(KeyboardMode::Exclusive);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            if let Some(n) = weak.upgrade() {
+                if n.state.get() == State::Expanded {
+                    n.window.set_keyboard_mode(KeyboardMode::OnDemand);
+                }
+                n.gemini.focus();
+            }
+        });
+        self.gemini.focus();
+    }
+
+    /// `cosmic-notch toggle`: open on the current tab, or close.
+    pub fn toggle(self: &Rc<Self>) {
+        match self.state.get() {
+            State::Idle => self.expand(),
+            State::Expanded => self.collapse(),
+        }
+    }
+
+    fn gemini_context(&self) -> Context {
+        let mil = self.theme.borrow().military_time;
+        let now = glib::DateTime::now_local()
+            .ok()
+            .and_then(|d| d.format(if mil { "%A %-d %B %Y, %H:%M" } else { "%A %-d %B %Y, %-I:%M %p" }).ok())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let now_playing = self.media_state.borrow().active.as_ref().filter(|t| !t.title.is_empty()).map(|t| {
+            let state = if t.status == Status::Playing { "playing" } else { "paused" };
+            let by = if t.artist.is_empty() { String::new() } else { format!(" by {}", t.artist) };
+            format!("\"{}\"{by} ({state} in {})", t.title, t.identity)
+        });
+        Context { now, now_playing }
     }
 }
 

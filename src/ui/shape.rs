@@ -57,6 +57,8 @@ mod imp {
         pub expanded_size: Cell<(i32, i32)>,
         pub geom: Cell<Geom>,
         pub fill: Cell<Fill>,
+        /// AI glow: intensity 0..1 and gradient rotation in degrees.
+        pub glow: Cell<(f32, f32)>,
     }
 
     #[glib::object_subclass]
@@ -106,6 +108,25 @@ mod imp {
             let bounds = graphene::Rect::new(bx, by, bw, bh);
 
             snapshot.push_opacity(g.alpha.clamp(0.0, 1.0) as f64);
+
+            // The AI glow: a soft, blurred gradient ring behind the pill.
+            let (glow, phase) = self.glow.get();
+            let ring = (glow > 0.01).then(|| {
+                let m = 24.0;
+                let area = graphene::Rect::new(bx - m, by - m, bw + 2.0 * m, bh + 2.0 * m);
+                let centre = graphene::Point::new(surface_w / 2.0, by + bh / 2.0);
+                (area, centre)
+            });
+            if let Some((area, centre)) = &ring {
+                snapshot.push_opacity((glow * 0.85) as f64);
+                snapshot.push_blur(9.0);
+                snapshot.push_stroke(&path, &gsk::Stroke::new(5.0));
+                snapshot.append_conic_gradient(area, centre, phase, &ai_stops(1.0));
+                snapshot.pop();
+                snapshot.pop();
+                snapshot.pop();
+            }
+
             snapshot.push_fill(&path, gsk::FillRule::Winding);
 
             let black = gdk::RGBA::new(0.0, 0.0, 0.0, 1.0);
@@ -146,6 +167,13 @@ mod imp {
             }
 
             snapshot.pop(); // fill clip
+
+            // A crisp gradient edge on top of the glow.
+            if let Some((area, centre)) = &ring {
+                snapshot.push_stroke(&path, &gsk::Stroke::new(1.5));
+                snapshot.append_conic_gradient(area, centre, phase, &ai_stops(glow));
+                snapshot.pop();
+            }
             snapshot.pop(); // opacity
         }
     }
@@ -183,12 +211,36 @@ impl NotchShape {
         }
     }
 
+    /// Sets the AI glow (0 hides it) and its rotation in degrees.
+    pub fn set_glow(&self, intensity: f32, phase: f32) {
+        let v = (intensity.clamp(0.0, 1.0), phase);
+        let old = self.imp().glow.replace(v);
+        if old != v && (old.0 > 0.01 || v.0 > 0.01) {
+            self.queue_draw();
+        }
+    }
+
     pub fn set_view_sizes(&self, idle: (i32, i32), expanded: (i32, i32)) {
         let imp = self.imp();
         if imp.idle_size.replace(idle) != idle || imp.expanded_size.replace(expanded) != expanded {
             self.queue_allocate();
         }
     }
+}
+
+/// The AI colours (blue, purple, pink) around a full turn.
+pub const AI_BLUE: (f32, f32, f32) = (0x42 as f32 / 255.0, 0x85 as f32 / 255.0, 0xF4 as f32 / 255.0);
+pub const AI_PURPLE: (f32, f32, f32) = (0x9B as f32 / 255.0, 0x72 as f32 / 255.0, 0xCB as f32 / 255.0);
+pub const AI_PINK: (f32, f32, f32) = (0xD9 as f32 / 255.0, 0x65 as f32 / 255.0, 0x70 as f32 / 255.0);
+
+pub fn ai_stops(alpha: f32) -> [gsk::ColorStop; 4] {
+    let c = |(r, g, b): (f32, f32, f32)| gdk::RGBA::new(r, g, b, alpha);
+    [
+        gsk::ColorStop::new(0.0, c(AI_BLUE)),
+        gsk::ColorStop::new(0.35, c(AI_PURPLE)),
+        gsk::ColorStop::new(0.7, c(AI_PINK)),
+        gsk::ColorStop::new(1.0, c(AI_BLUE)),
+    ]
 }
 
 /// One outline for both styles. With `shoulder > 0` the top edge runs past

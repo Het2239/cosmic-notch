@@ -134,6 +134,58 @@ window.notch-surface {{ background: transparent; }}
 .notch-lyrics {{ padding: 2px 8px; }}
 .notch-lyric {{ font-size: 17px; font-weight: 700; color: #fff; }}
 .notch-lyric-next {{ font-size: 13px; color: rgba(255,255,255,0.4); }}
+
+/* AI (Gemini colours: blue #4285F4, purple #9B72CB, pink #D96570) */
+.notch-entry {{
+  background: rgba(255,255,255,0.08); color: #fff; border: 1px solid transparent; box-shadow: none;
+  border-radius: 999px; min-height: 34px; padding: 0 14px; caret-color: #9B72CB; outline: none;
+}}
+/* Focused: a gradient outline (inner fill over a gradient border layer). */
+.notch-entry:focus-within {{
+  background-color: transparent;
+  background-image: linear-gradient(#1f1f1f, #1f1f1f), linear-gradient(90deg, #4285F4, #9B72CB, #D96570);
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+}}
+.notch-entry text {{ color: #fff; }}
+.notch-entry text placeholder {{ color: rgba(255,255,255,0.4); }}
+.notch-icon-button {{
+  background: transparent; border: none; box-shadow: none; color: rgba(255,255,255,0.6);
+  min-width: 28px; min-height: 28px; padding: 0; border-radius: 999px;
+}}
+.notch-icon-button:hover {{ background: rgba(255,255,255,0.08); color: #fff; }}
+.notch-send {{
+  min-width: 34px; min-height: 34px; color: #fff;
+  background-image: linear-gradient(135deg, #4285F4, #9B72CB 55%, #D96570);
+}}
+.notch-send:hover {{ background-image: linear-gradient(135deg, #5a95f6, #ab86d6 55%, #e07a84); color: #fff; }}
+.notch-greeting {{ font-size: 24px; font-weight: 700; letter-spacing: -0.3px; }}
+.notch-greeting-small {{ font-size: 18px; font-weight: 700; }}
+.notch-ai-badge {{ font-size: 12px; font-weight: 700; }}
+.notch-model {{ font-size: 11px; color: rgba(255,255,255,0.4); margin-left: 6px; }}
+.notch-sparkle {{ font-size: 15px; margin-top: -1px; }}
+@keyframes notch-pulse {{ 0% {{ opacity: 0.35; }} 50% {{ opacity: 1; }} 100% {{ opacity: 0.35; }} }}
+.notch-thinking {{ color: #c3b2e6; font-style: italic; animation: notch-pulse 1.4s ease-in-out infinite; }}
+.notch-pill-button {{
+  background: rgba(255,255,255,0.10); color: #fff; border: none; box-shadow: none;
+  border-radius: 999px; min-height: 34px; padding: 0 16px; font-weight: 600;
+}}
+.notch-pill-button:hover {{ background: rgba(255,255,255,0.16); }}
+.notch-chip {{
+  background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.85); border: none; box-shadow: none;
+  border-radius: 999px; min-height: 0; padding: 4px 12px; font-size: 12px;
+}}
+.notch-chip:hover {{ background: alpha(#9B72CB, 0.30); color: #fff; }}
+.notch-link {{ background: transparent; border: none; box-shadow: none; padding: 0; min-height: 0; font-size: 12px; color: {accent}; }}
+.notch-link label {{ color: {accent}; }}
+.notch-error {{ font-size: 12px; color: #ff9b8f; }}
+.notch-msg-user {{
+  background: rgba(255,255,255,0.10); color: #fff; border-radius: 16px 16px 4px 16px; padding: 6px 12px; font-size: 13px;
+}}
+.notch-msg-model {{ color: rgba(255,255,255,0.92); font-size: 13px; padding: 0 2px; }}
+.notch-msg-model link {{ color: #8ab4f8; }}
+scrollbar {{ background: transparent; }}
+scrollbar slider {{ background: rgba(255,255,255,0.2); min-width: 4px; border-radius: 4px; }}
 "#
     )
 }
