@@ -243,6 +243,9 @@ This laptop runs in `system76-power` **nvidia** graphics mode, so the COSMIC com
 
 Rule: anything that **creates, sends or deletes** shows a confirm chip in the notch first. Gemini never sends email in v1.
 
+- **Built (phase 6, 18 Dec 2026):** `tools` holds the functions for text and voice alike: `now_playing`, `system_status`, `media_control` (play, pause, toggle, next, previous, restart, seek), `music_search`, `set_volume` (percent and/or muted), `set_brightness`, `set_toggle` (wifi, bluetooth, do_not_disturb, airplane_mode), `set_power_mode`, `switch_workspace`, `set_auto_tiling`, `open_url` (http/https only), `lock_screen`. Commands go out on the notch's own channels; answers about state come from a snapshot the notch updates. Text: up to 5 rounds per answer, the model's parts echoed back verbatim (thought signatures), and no fallback-model retry once something ran (it would run twice). Voice: `toolCall` → `toolResponse` inside the Live session. The chat shows a small "⚙ Set volume to 30%" note per call. None of these create, send or delete, so no confirm chips yet; `timer_start` moves to phase 8 with its countdown view.
+- Measured 18 Dec 2026: text "set the volume to 30" answered in 3.5 s (two requests); voice called `set_volume` 0.7–1.0 s after the question and spoke the confirmation by 3.5 s.
+
 ### 4.7 Google sign-in (`google::auth`)
 - Desktop OAuth flow:
   1. Open the Google consent page in your browser, once only.

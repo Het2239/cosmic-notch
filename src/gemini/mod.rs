@@ -31,8 +31,14 @@ pub fn system_prompt(ctx: &Context) -> String {
         None => s.push_str("\nNothing is playing."),
     }
     s.push_str(
-        "\nYou can't control music, the calendar or mail yet; if asked, say that this \
-         arrives in a later update.",
+        "\n\nYou can act on the user's computer with the functions provided: control the \
+         music (play, pause, skip, seek), search YouTube Music, set volume and brightness, \
+         turn Wi-Fi, Bluetooth, Do Not Disturb or airplane mode on and off, set the power \
+         mode, switch workspaces, turn auto-tiling on or off, open links and lock the \
+         screen. Use them when asked, without asking for confirmation, then confirm in a \
+         few words. For questions about the battery, network, volume and so on, call \
+         system_status instead of guessing. You can't read the calendar or mail yet; if \
+         asked, say that this arrives in a later update.",
     );
     s
 }

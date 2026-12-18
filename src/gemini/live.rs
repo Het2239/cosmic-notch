@@ -18,6 +18,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::audio::{self, Levels, MIC_RATE};
+use crate::tools::{self, Tools};
 
 const URL: &str =
     "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -34,6 +35,8 @@ pub struct Setup {
     pub system: String,
     /// Mic off while the AI speaks (no echo cancellation).
     pub half_duplex: bool,
+    /// Functions the AI may call while talking.
+    pub tools: Option<Tools>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +57,8 @@ pub enum Event {
     Said(String),
     /// The AI finished its answer.
     TurnDone,
+    /// A function ran (a note for the chat).
+    Tool(tools::Done),
     /// The user talked over the AI; its answer was cut short.
     Interrupted,
     /// The session is over: `None` when stopped or idle, else why it failed.
@@ -211,6 +216,19 @@ async fn session(
                             *last_activity = Instant::now();
                             let _ = events.send(Event::TurnDone).await;
                         }
+                        Msg::ToolCall(calls) => {
+                            *last_activity = Instant::now();
+                            let Some(tools) = &setup.tools else { continue };
+                            let mut responses = Vec::new();
+                            for call in calls {
+                                let name = call["name"].as_str().unwrap_or_default();
+                                let (response, done) = tools.call(name, &call["args"]);
+                                let _ = events.send(Event::Tool(done)).await;
+                                responses.push(json!({"id": call["id"], "name": name, "response": response}));
+                            }
+                            let msg = json!({"toolResponse": {"functionResponses": responses}});
+                            ws.send(Message::text(msg.to_string())).await.map_err(|e| format!("connection lost: {e}"))?;
+                        }
                         Msg::Resume(h) => *resume = Some(h),
                         Msg::GoAway => return Ok(Leave::Reconnect),
                         Msg::Error(e) => return Err(e),
@@ -252,7 +270,7 @@ fn setup_message(s: &Setup, resume: Option<&str>) -> Value {
     if let Some(h) = resume {
         resumption["handle"] = json!(h);
     }
-    json!({"setup": {
+    let mut v = json!({"setup": {
         "model": format!("models/{}", s.model),
         "generationConfig": {
             "responseModalities": ["AUDIO"],
@@ -266,7 +284,11 @@ fn setup_message(s: &Setup, resume: Option<&str>) -> Value {
         "outputAudioTranscription": {},
         "sessionResumption": resumption,
         "contextWindowCompression": {"slidingWindow": {}},
-    }})
+    }});
+    if s.tools.is_some() {
+        v["setup"]["tools"] = json!([{"functionDeclarations": tools::declarations()}]);
+    }
+    v
 }
 
 #[derive(Debug, PartialEq)]
@@ -277,6 +299,8 @@ enum Msg {
     Said(String),
     Interrupted,
     TurnDone,
+    /// Functions to run: `{id, name, args}` each.
+    ToolCall(Vec<Value>),
     Resume(String),
     GoAway,
     Error(String),
@@ -309,6 +333,9 @@ fn parse(v: &Value) -> Vec<Msg> {
         if sc["turnComplete"].as_bool() == Some(true) {
             out.push(Msg::TurnDone);
         }
+    }
+    if let Some(calls) = v["toolCall"]["functionCalls"].as_array().filter(|c| !c.is_empty()) {
+        out.push(Msg::ToolCall(calls.clone()));
     }
     if let Some(u) = v.get("sessionResumptionUpdate")
         && u["resumable"].as_bool() != Some(false)
@@ -358,6 +385,76 @@ mod tests {
         assert_eq!(parse(&v), vec![Msg::Resume("abc".into())]);
         assert_eq!(parse(&json!({"sessionResumptionUpdate": {"resumable": false}})), vec![]);
         assert_eq!(parse(&json!({"goAway": {"timeLeft": "10s"}})), vec![Msg::GoAway]);
+        let v = json!({"toolCall": {"functionCalls": [{"id": "c1", "name": "set_volume", "args": {"percent": 30}}]}});
+        assert!(matches!(&parse(&v)[..], [Msg::ToolCall(c)] if c[0]["id"] == "c1"));
+    }
+
+    /// A Live session asked by text to change the volume calls the function
+    /// (opt-in: needs the key and network; `cargo test live_voice_tool --
+    /// -- --ignored --nocapture`). The tools are fake: no real changes.
+    #[test]
+    #[ignore]
+    fn live_voice_tool() {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let key = crate::secrets::get_api_key().await.unwrap().expect("no API key");
+            let (sys, mut sys_rx) = mpsc::unbounded_channel();
+            let (media, _m) = mpsc::unbounded_channel();
+            let (ws_tx, _w) = mpsc::unbounded_channel();
+            let tools = Tools::new(sys, media, ws_tx);
+            let setup = Setup {
+                model: crate::config::GeminiConfig::default().live_model,
+                voice: "Aoede".into(),
+                language: "en-US".into(),
+                system: "You control the user's computer with the functions given. Act, then confirm briefly.".into(),
+                half_duplex: true,
+                tools: Some(tools.clone()),
+            };
+            let mut req = URL.into_client_request().unwrap();
+            req.headers_mut().insert("x-goog-api-key", key.parse().unwrap());
+            let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+            ws.send(Message::text(setup_message(&setup, None).to_string())).await.unwrap();
+            let t0 = Instant::now();
+            let mut said = String::new();
+            let mut called = false;
+            while let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(20), ws.next()).await {
+                let text = match msg {
+                    Message::Text(t) => t.to_string(),
+                    Message::Binary(b) => String::from_utf8_lossy(&b).into_owned(),
+                    Message::Close(f) => panic!("closed: {f:?}"),
+                    _ => continue,
+                };
+                for m in parse(&serde_json::from_str(&text).unwrap()) {
+                    match m {
+                        Msg::Ready => {
+                            let ask = json!({"clientContent": {"turns": [{"role": "user", "parts": [{"text": "Turn the volume down to 30 percent."}]}], "turnComplete": true}});
+                            ws.send(Message::text(ask.to_string())).await.unwrap();
+                        }
+                        Msg::ToolCall(calls) => {
+                            let mut responses = Vec::new();
+                            for c in calls {
+                                let name = c["name"].as_str().unwrap_or_default();
+                                let (response, done) = tools.call(name, &c["args"]);
+                                println!("  tool after {:.1} s: {name} {} -> {}", t0.elapsed().as_secs_f32(), c["args"], done.note);
+                                called = true;
+                                responses.push(json!({"id": c["id"], "name": name, "response": response}));
+                            }
+                            ws.send(Message::text(json!({"toolResponse": {"functionResponses": responses}}).to_string())).await.unwrap();
+                        }
+                        Msg::Said(t) => said.push_str(&t),
+                        // The spoken confirmation follows the function's turn.
+                        Msg::TurnDone if called && !said.trim().is_empty() => {
+                            println!("  said: {} ({:.1} s)", said.trim(), t0.elapsed().as_secs_f32());
+                            assert!(matches!(sys_rx.try_recv(), Ok(crate::system::Command::SetVolume(30))));
+                            return;
+                        }
+                        Msg::Error(e) => panic!("{e}"),
+                        _ => {}
+                    }
+                }
+            }
+            panic!("no tool call; said {said:?}");
+        });
     }
 
     #[test]
@@ -368,11 +465,13 @@ mod tests {
             language: "en-US".into(),
             system: "sys".into(),
             half_duplex: true,
+            tools: None,
         };
         let v = setup_message(&s, Some("h1"));
         assert_eq!(v["setup"]["model"], "models/gemini-4-live");
         assert_eq!(v["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"], "Puck");
         assert_eq!(v["setup"]["sessionResumption"]["handle"], "h1");
         assert!(setup_message(&s, None)["setup"]["sessionResumption"].get("handle").is_none());
+        assert!(setup_message(&s, None)["setup"].get("tools").is_none());
     }
 }

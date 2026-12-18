@@ -20,6 +20,7 @@ use super::views::gemini::GeminiView;
 use super::views::media::MediaView;
 use crate::config::{self, Config, NotchColor, OpenOn, Slot, Style};
 use crate::gemini::Context;
+use crate::tools::Tools;
 use crate::lyrics::Lyrics;
 use crate::media::mpris::{self, Event};
 use crate::media::{Command, MediaState, Status};
@@ -102,6 +103,8 @@ pub struct Notch {
     media: MediaView,
     gemini: Rc<GeminiView>,
     control: Rc<ControlView>,
+    /// The AI's functions; kept up to date with what the notch sees.
+    tools: Tools,
     css: gtk::CssProvider,
     /// Colours taken from the album art (seek bar, play button).
     tint_css: gtk::CssProvider,
@@ -178,6 +181,12 @@ impl Notch {
         let (media_rx, media_cmd) = mpris::start(cfg.media.preferred_player.clone(), cfg.media.lyrics);
         let media = MediaView::new(media_cmd.clone());
 
+        // System backends (Control tab, closed notch, AI tools).
+        let (sys_rx, sys_cmd) = crate::system::start();
+        let (ws_rx, ws_cmd) = crate::system::workspaces::start();
+        let (tray_rx, tray_cmd) = crate::system::tray::start();
+        let tools = Tools::new(sys_cmd.clone(), media_cmd.clone(), ws_cmd.clone());
+
         // The Gemini view needs the notch (for context and resizing), which
         // doesn't exist yet: it gets a handle that is filled in below.
         let me: Rc<std::cell::OnceCell<std::rc::Weak<Notch>>> = Rc::default();
@@ -185,6 +194,7 @@ impl Notch {
             let (m1, m2, m3) = (me.clone(), me.clone(), me.clone());
             GeminiView::new(
                 cfg.gemini.clone(),
+                tools.clone(),
                 move || m1.get().and_then(|w| w.upgrade()).map(|n| n.gemini_context()).unwrap_or_default(),
                 move || {
                     if let Some(n) = m2.get().and_then(|w| w.upgrade()) {
@@ -201,9 +211,6 @@ impl Notch {
         };
 
         // Control center: system backends feed the Control tab.
-        let (sys_rx, sys_cmd) = crate::system::start();
-        let (ws_rx, ws_cmd) = crate::system::workspaces::start();
-        let (tray_rx, tray_cmd) = crate::system::tray::start();
         let control = {
             let (m1, m2) = (me.clone(), me.clone());
             ControlView::new(
@@ -250,6 +257,7 @@ impl Notch {
             media,
             gemini,
             control,
+            tools,
             css,
             tint_css,
             cfg: RefCell::new(Config::default()),
@@ -308,6 +316,7 @@ impl Notch {
             while let Ok(u) = sys_rx.recv().await {
                 let Some(n) = weak.upgrade() else { break };
                 n.idle.borrow().apply_status(&u);
+                n.tools.update_system(&u);
                 n.control.apply(u);
             }
         });
@@ -545,6 +554,7 @@ impl Notch {
                 let playing = active.is_some_and(|t| t.status == Status::Playing);
                 self.media.set_state(&st);
                 self.control.set_media(&st);
+                self.tools.update_media(&st);
                 self.idle.borrow_mut().set_media(playing);
                 self.media_state.replace(st);
                 self.update_fill();
@@ -720,6 +730,7 @@ impl Notch {
         let group = st.group_for(connector.as_deref());
         self.idle.borrow().set_workspaces(group);
         self.control.set_workspaces(group);
+        self.tools.update_workspaces(group);
         drop(st);
         let c = self.cfg.borrow();
         let shows_dots = [c.notch.idle_left, c.notch.idle_right].contains(&Slot::Workspaces);

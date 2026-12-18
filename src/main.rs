@@ -10,6 +10,7 @@ mod media;
 mod runtime;
 mod secrets;
 mod system;
+mod tools;
 mod ui;
 
 use std::cell::RefCell;

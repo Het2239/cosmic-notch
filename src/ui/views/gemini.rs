@@ -17,6 +17,7 @@ use crate::config::{GeminiConfig, MicMode};
 use crate::gemini::live;
 use crate::gemini::text::{self, Error, Event, Request, Turn};
 use crate::gemini::{self, Context, QuickAction};
+use crate::tools::{self, Tools};
 use crate::ui::markdown;
 use crate::ui::views::gradient_label::GradientLabel;
 use crate::ui::views::voice_orb::VoiceOrb;
@@ -30,6 +31,8 @@ pub struct GeminiView {
     cfg: RefCell<GeminiConfig>,
     key: RefCell<Option<String>>,
     context: Box<dyn Fn() -> Context>,
+    /// Functions the AI can call (music, volume, Wi-Fi …).
+    tools: Tools,
     on_resize: Box<dyn Fn()>,
     /// Told when the AI starts or stops working (for the notch glow).
     on_busy: Box<dyn Fn(bool)>,
@@ -83,12 +86,31 @@ struct Stream {
     row: gtk::Box,
     label: gtk::Label,
     text: String,
+    /// What the AI did on the way ("Set volume to 30%").
+    notes: Vec<tools::Done>,
     task: tokio::task::JoinHandle<()>,
+}
+
+impl Stream {
+    /// Notes above the answer, small and dim.
+    fn render(&self) {
+        let mut m = String::new();
+        for n in &self.notes {
+            let mark = if n.ok { "⚙" } else { "⚠" };
+            m.push_str(&format!(
+                "<span size=\"small\" alpha=\"65%\">{mark} {}</span>\n",
+                glib::markup_escape_text(&n.note)
+            ));
+        }
+        m.push_str(&markdown::to_pango(&self.text));
+        self.label.set_markup(m.trim_end());
+    }
 }
 
 impl GeminiView {
     pub fn new(
         cfg: GeminiConfig,
+        tools: Tools,
         context: impl Fn() -> Context + 'static,
         on_resize: impl Fn() + 'static,
         on_busy: impl Fn(bool) + 'static,
@@ -289,6 +311,7 @@ impl GeminiView {
             cfg: RefCell::new(cfg),
             key: RefCell::new(None),
             context: Box::new(context),
+            tools,
             on_resize: Box::new(on_resize),
             on_busy: Box::new(on_busy),
             was_busy: Cell::new(false),
@@ -595,7 +618,7 @@ impl GeminiView {
         let (row, label) = self.add_model_row();
         label.set_label("Thinking…");
         label.add_css_class("notch-thinking");
-        let req = Request { model: model.clone(), system: gemini::system_prompt(&(self.context)()), history: self.history.borrow().clone() };
+        let req = Request { model: model.clone(), system: gemini::system_prompt(&(self.context)()), history: self.history.borrow().clone(), tools: Some(self.tools.clone()) };
         let id = self.request_id.get() + 1;
         self.request_id.set(id);
 
@@ -603,7 +626,7 @@ impl GeminiView {
         let task = runtime::handle().spawn(async move {
             text::stream(&key, &req, &tx).await;
         });
-        self.current.replace(Some(Stream { row, label, text: String::new(), task }));
+        self.current.replace(Some(Stream { row, label, text: String::new(), notes: Vec::new(), task }));
         self.update_idle_ui();
         self.scroll_to_end();
 
@@ -616,6 +639,7 @@ impl GeminiView {
                 }
                 match ev {
                     Event::Delta(t) => v.on_delta(&t),
+                    Event::Tool(done) => v.on_tool(done),
                     Event::Done => {
                         v.finish();
                         return;
@@ -635,20 +659,35 @@ impl GeminiView {
                 s.label.remove_css_class("notch-thinking");
             }
             s.text.push_str(t);
-            s.label.set_markup(&markdown::to_pango(&s.text));
+            s.render();
         }
         // No forced scroll here: the `changed` handler follows the growing
         // answer unless the user has scrolled up to read.
         (self.on_resize)();
     }
 
+    fn on_tool(&self, done: tools::Done) {
+        if let Some(s) = self.current.borrow_mut().as_mut() {
+            s.label.remove_css_class("notch-thinking");
+            s.notes.push(done);
+            s.render();
+        }
+        (self.on_resize)();
+    }
+
     /// The answer is complete (or was stopped): keep it in the history.
     fn finish(&self) {
         let Some(s) = self.current.take() else { return };
-        if s.text.trim().is_empty() {
+        // What was done counts as the answer when the AI said nothing else.
+        let text = if s.text.trim().is_empty() {
+            s.notes.iter().map(|n| n.note.as_str()).collect::<Vec<_>>().join(". ")
+        } else {
+            s.text.clone()
+        };
+        if text.trim().is_empty() {
             self.thread.remove(&s.row);
         } else {
-            self.history.borrow_mut().push(Turn::Model(s.text));
+            self.history.borrow_mut().push(Turn::Model(text));
             if self.cfg.borrow().save_history {
                 gemini::save_history(&self.history.borrow());
             }
@@ -658,6 +697,14 @@ impl GeminiView {
     }
 
     fn on_error(self: &Rc<Self>, e: Error, model: &str, is_fallback: bool) {
+        // Something was already done: keep that, and don't ask again
+        // (another model would do it twice).
+        let acted = self.current.borrow().as_ref().is_some_and(|s| !s.notes.is_empty());
+        if acted {
+            self.finish();
+            self.show_status(&e.to_string());
+            return;
+        }
         let Some(s) = self.current.take() else { return };
         self.thread.remove(&s.row);
         let fallback = self.cfg.borrow().fallback_model.clone();
@@ -749,6 +796,7 @@ impl GeminiView {
             language: "en-US".into(),
             system: gemini::voice_prompt(&(self.context)(), &self.history.borrow()),
             half_duplex,
+            tools: Some(self.tools.clone()),
         };
         let id = self.voice_id.get() + 1;
         self.voice_id.set(id);
@@ -818,6 +866,17 @@ impl GeminiView {
                 text.push_str(&t);
                 label.set_label(text.trim());
                 drop(guard);
+                (self.on_resize)();
+            }
+            live::Event::Tool(done) => {
+                // A small note in the conversation, where it happened.
+                self.close_heard();
+                let (_, label) = self.add_model_row();
+                let mark = if done.ok { "⚙" } else { "⚠" };
+                label.set_markup(&format!(
+                    "<span size=\"small\" alpha=\"65%\">{mark} {}</span>",
+                    glib::markup_escape_text(&done.note)
+                ));
                 (self.on_resize)();
             }
             live::Event::Interrupted | live::Event::TurnDone => {
