@@ -13,8 +13,9 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use super::anim::Spring;
 use super::shape::{Fill, Geom, NotchShape};
 use super::theme::{self, Theme};
-use super::views::expanded::{self, ExpandedView};
+use super::views::expanded::ExpandedView;
 use super::views::idle::IdleView;
+use super::views::control::ControlView;
 use super::views::gemini::GeminiView;
 use super::views::media::MediaView;
 use crate::config::{self, Config, NotchColor, OpenOn, Style};
@@ -24,7 +25,7 @@ use crate::media::mpris::{self, Event};
 use crate::media::{Command, MediaState, Status};
 
 /// The surface never resizes; the pill animates inside it (plan.md 4.1).
-const SURFACE_W: i32 = 660;
+const SURFACE_W: i32 = 760;
 const SURFACE_H: i32 = 440;
 
 const COLLAPSE_DELAY_MS: u64 = 400;
@@ -97,6 +98,7 @@ pub struct Notch {
     expanded: ExpandedView,
     media: MediaView,
     gemini: Rc<GeminiView>,
+    control: Rc<ControlView>,
     css: gtk::CssProvider,
     /// Colours taken from the album art (seek bar, play button).
     tint_css: gtk::CssProvider,
@@ -175,9 +177,30 @@ impl Notch {
             )
         };
 
+        // Control center: system backends feed the Control tab.
+        let (sys_rx, sys_cmd) = crate::system::start();
+        let control = {
+            let (m1, m2) = (me.clone(), me.clone());
+            ControlView::new(
+                sys_cmd,
+                media_cmd.clone(),
+                move || {
+                    if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
+                        n.retarget();
+                    }
+                },
+                move || {
+                    if let Some(n) = m2.get().and_then(|w| w.upgrade()) {
+                        n.collapse();
+                    }
+                },
+            )
+        };
+
         let idle = IdleView::new();
         let expanded = ExpandedView::new(&[
             ("music", "Music", media.root.clone().upcast()),
+            ("control", "Control", control.root.clone().upcast()),
             ("gemini", AI_TAB_TITLE, gemini.root.clone().upcast()),
         ]);
         expanded.root.set_can_target(false);
@@ -198,6 +221,7 @@ impl Notch {
             expanded,
             media,
             gemini,
+            control,
             css,
             tint_css,
             cfg: RefCell::new(Config::default()),
@@ -252,6 +276,13 @@ impl Notch {
         });
         let weak = Rc::downgrade(&n);
         glib::spawn_future_local(async move {
+            while let Ok(u) = sys_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.control.apply(u);
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
             while let Ok(ev) = media_rx.recv().await {
                 let Some(n) = weak.upgrade() else { break };
                 n.on_media(ev);
@@ -270,15 +301,48 @@ impl Notch {
         n.window.present();
 
         // Debug aid for screenshots: open the notch shortly after start.
-        if std::env::var_os("COSMIC_NOTCH_DEBUG_EXPAND").is_some() {
+        // COSMIC_NOTCH_DEBUG_EXPAND=<tab> opens that tab (any value: the
+        // first); COSMIC_NOTCH_DEBUG_PNG=<file> then renders the notch to a
+        // PNG, which works even when the screenshot portal doesn't.
+        if let Some(tab) = std::env::var_os("COSMIC_NOTCH_DEBUG_EXPAND") {
             let weak = Rc::downgrade(&n);
+            let tab = tab.to_string_lossy().into_owned();
             glib::timeout_add_local_once(Duration::from_millis(1200), move || {
                 if let Some(n) = weak.upgrade() {
                     n.expand();
+                    n.expanded.show_tab(&tab);
                 }
             });
+            if let Some(png) = std::env::var_os("COSMIC_NOTCH_DEBUG_PNG") {
+                let weak = Rc::downgrade(&n);
+                glib::timeout_add_local_once(Duration::from_millis(3000), move || {
+                    if let Some(n) = weak.upgrade() {
+                        n.render_png(std::path::Path::new(&png));
+                    }
+                });
+            }
         }
         n
+    }
+
+    /// Renders the notch surface (transparent around the pill) to a PNG.
+    fn render_png(&self, path: &std::path::Path) {
+        let Some(renderer) = self.window.renderer() else {
+            eprintln!("[cosmic-notch] render: no renderer");
+            return;
+        };
+        let (w, h) = (self.shape.width(), self.shape.height());
+        let snap = gtk::Snapshot::new();
+        self.window.snapshot_child(&self.shape, &snap);
+        let Some(node) = snap.to_node() else {
+            eprintln!("[cosmic-notch] render: nothing drawn (is the screen locked or off?)");
+            return;
+        };
+        let texture = renderer.render_texture(node, Some(&gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32)));
+        match texture.save_to_png(path) {
+            Ok(()) => eprintln!("[cosmic-notch] rendered {}", path.display()),
+            Err(e) => eprintln!("[cosmic-notch] render failed: {e}"),
+        }
     }
 
     // ---- config and theme ------------------------------------------------
@@ -397,6 +461,7 @@ impl Notch {
 
                 let playing = active.is_some_and(|t| t.status == Status::Playing);
                 self.media.set_state(&st);
+                self.control.set_media(&st);
                 self.idle.borrow_mut().set_media(playing);
                 self.media_state.replace(st);
                 self.update_fill();
@@ -443,6 +508,7 @@ impl Notch {
         let (texture, tint) = art.as_ref().map_or((None, None), |(_, t, c)| (t.clone(), *c));
         self.idle.borrow().set_art(texture.as_ref(), tint);
         self.media.set_art(texture.as_ref(), tint);
+        self.control.set_art(texture.as_ref(), tint);
         let color = tint.map_or_else(|| theme::hex(&self.theme.borrow().accent), |t| theme::hex(&t));
         self.tint_css.load_from_string(&format!(
             ".notch-seek highlight {{ background: {color}; }} .notch-play {{ color: {color}; }}"
@@ -527,6 +593,9 @@ impl Notch {
             let Some(n) = weak.upgrade() else { return glib::ControlFlow::Break };
             let mil = n.theme.borrow().military_time;
             n.idle.borrow_mut().refresh(mil);
+            if n.state.get() == State::Expanded {
+                n.control.set_military_time(mil);
+            }
             glib::ControlFlow::Continue
         });
     }
@@ -573,7 +642,7 @@ impl Notch {
                 };
                 (self.idle.borrow().width(), h, r)
             }
-            State::Expanded => (expanded::WIDTH as f32, self.expanded_h.get(), EXPANDED_RADIUS),
+            State::Expanded => (self.expanded.width() as f32, self.expanded_h.get(), EXPANDED_RADIUS),
         }
     }
 
@@ -591,7 +660,7 @@ impl Notch {
         let idle_h = self.cfg.borrow().notch.idle_height() as i32;
         self.shape.set_view_sizes(
             (self.idle.borrow().width() as i32, idle_h),
-            (expanded::WIDTH, eh as i32),
+            (self.expanded.width(), eh as i32),
         );
         self.start_ticking();
     }
@@ -713,6 +782,7 @@ impl Notch {
         self.expanded.root.set_can_target(false);
         self.idle.borrow().root.set_can_target(true);
         cancel(&self.media_timer); // nothing ticks while closed
+        self.control.reset();
         self.update_fill();
         self.update_glow();
         self.retarget();
@@ -782,8 +852,9 @@ impl Notch {
 
     fn on_leave(self: &Rc<Self>) {
         cancel(&self.open_timer);
-        // The Gemini tab doesn't close when the pointer wanders off.
-        if self.state.get() != State::Expanded || self.on_gemini_tab() {
+        // The AI tab, and a Wi-Fi password being typed, don't close when
+        // the pointer wanders off.
+        if self.state.get() != State::Expanded || self.on_gemini_tab() || self.control.is_typing() {
             return;
         }
         cancel(&self.close_timer);

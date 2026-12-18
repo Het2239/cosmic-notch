@@ -3,11 +3,13 @@
 
 mod audio;
 mod config;
+mod dbus;
 mod gemini;
 mod lyrics;
 mod media;
 mod runtime;
 mod secrets;
+mod system;
 mod ui;
 
 use std::cell::RefCell;

@@ -11,6 +11,8 @@ use zbus::fdo::{DBusProxy, PropertiesProxy};
 use zbus::names::InterfaceName;
 use zbus::proxy::CacheProperties;
 use zbus::wire::Variant;
+
+use crate::dbus::{bool_of, f64_of, i64_of, inner, list_of, str_of};
 use zbus::{Connection, ObjectPath, OwnedVariant, proxy};
 
 use super::art::{self, Art};
@@ -405,50 +407,3 @@ fn parse_track(bus: &str, identity: &str, all: &std::collections::HashMap<String
     t
 }
 
-/// Variants inside `a{sv}` arrive wrapped; look through the wrapping.
-fn inner<'a>(v: &'a Variant<'a>) -> &'a Variant<'a> {
-    match v {
-        Variant::Variant(b) => inner(b),
-        _ => v,
-    }
-}
-
-fn str_of(v: &Variant<'_>) -> Option<String> {
-    match inner(v) {
-        Variant::Str(s) => Some(s.to_string()),
-        Variant::ObjectPath(p) => Some(p.as_str().to_owned()),
-        _ => None,
-    }
-}
-
-fn list_of(v: &Variant<'_>) -> Vec<String> {
-    match inner(v) {
-        Variant::Array(a) => a.inner().iter().filter_map(str_of).collect(),
-        other => str_of(other).into_iter().collect(),
-    }
-}
-
-fn i64_of(v: &Variant<'_>) -> Option<i64> {
-    match inner(v) {
-        Variant::I64(x) => Some(*x),
-        Variant::U64(x) => Some(*x as i64),
-        Variant::I32(x) => Some(*x as i64),
-        Variant::U32(x) => Some(*x as i64),
-        Variant::F64(x) => Some(*x as i64),
-        _ => None,
-    }
-}
-
-fn f64_of(v: &Variant<'_>) -> Option<f64> {
-    match inner(v) {
-        Variant::F64(x) => Some(*x),
-        other => i64_of(other).map(|x| x as f64),
-    }
-}
-
-fn bool_of(v: &Variant<'_>) -> Option<bool> {
-    match inner(v) {
-        Variant::Bool(b) => Some(*b),
-        _ => None,
-    }
-}

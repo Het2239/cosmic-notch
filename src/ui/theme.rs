@@ -77,6 +77,10 @@ pub fn hex(c: &gdk::RGBA) -> String {
 /// whatever COSMIC's mode; the accent marks the active tab.
 pub fn css(theme: &Theme) -> String {
     let accent = hex(&theme.accent);
+    // Icon colour on an accent-filled circle: dark on light accents.
+    let a = &theme.accent;
+    let luminance = 0.2126 * a.red() + 0.7152 * a.green() + 0.0722 * a.blue();
+    let on_accent = if luminance > 0.55 { "#111" } else { "#fff" };
     format!(
         r#"
 window.notch-surface {{ background: transparent; }}
@@ -189,6 +193,66 @@ window.notch-surface {{ background: transparent; }}
 }}
 .notch-msg-model {{ color: rgba(255,255,255,0.92); font-size: 13px; padding: 0 2px; }}
 .notch-msg-model link {{ color: #8ab4f8; }}
+/* Control center */
+.cc-title {{ font-size: 17px; font-weight: 700; color: #fff; }}
+.cc-date {{ font-size: 15px; font-weight: 600; color: #fff; }}
+.cc-time {{ font-size: 19px; font-weight: 800; color: #fff; font-feature-settings: "tnum"; }}
+.cc-battery {{ color: rgba(255,255,255,0.8); }}
+.cc-battery.charging {{ color: #3ddc84; }}
+vslider {{ min-width: 64px; }}
+.vslider-icon {{ color: #fff; }}
+.vslider-icon.covered {{ color: #3a3a3a; }}
+.cc-tile {{ background: rgba(255,255,255,0.10); border-radius: 22px; min-height: 72px; }}
+.cc-tile.on {{ background: alpha({accent}, 0.30); }}
+.cc-circle {{
+  min-width: 38px; min-height: 38px; padding: 0; margin: 0 0 0 12px; border-radius: 999px;
+  background: rgba(255,255,255,0.14); color: #fff; border: none; box-shadow: none;
+}}
+.cc-circle:hover {{ background: rgba(255,255,255,0.22); }}
+.cc-tile.on .cc-circle {{ background: {accent}; color: {on_accent}; }}
+.cc-tile-body {{
+  background: transparent; border: none; box-shadow: none; padding: 0 12px 0 10px;
+  border-radius: 0 22px 22px 0; min-height: 72px;
+}}
+.cc-tile-body:hover {{ background: rgba(255,255,255,0.05); }}
+.cc-tile-title {{ font-size: 14px; font-weight: 700; color: #fff; }}
+.cc-tile-sub {{ font-size: 12px; color: rgba(255,255,255,0.6); }}
+.cc-media {{ padding: 0 6px 0 12px; }}
+.cc-art {{ border-radius: 10px; }}
+.cc-play {{ background: transparent; border: none; box-shadow: none; color: #fff; min-width: 36px; min-height: 36px; padding: 0; border-radius: 999px; }}
+.cc-play:hover {{ background: rgba(255,255,255,0.10); }}
+.cc-play image {{ -gtk-icon-size: 22px; }}
+.cc-square {{
+  background: rgba(255,255,255,0.10); border: none; box-shadow: none; color: #fff;
+  border-radius: 20px; min-height: 72px; min-width: 0; padding: 0;
+}}
+.cc-square:hover {{ background: rgba(255,255,255,0.16); }}
+.cc-square image {{ -gtk-icon-size: 18px; }}
+.cc-power {{
+  background: rgba(255,255,255,0.10); border: none; box-shadow: none; color: #fff;
+  border-radius: 20px; padding: 10px;
+}}
+.cc-power:hover {{ background: rgba(255,255,255,0.16); }}
+.cc-power.armed {{ background: rgba(255,90,90,0.45); }}
+.cc-arrow {{
+  min-width: 18px; min-height: 18px; padding: 0; border-radius: 999px; border: none; box-shadow: none;
+  background: rgba(40,40,40,0.95); color: rgba(255,255,255,0.8);
+}}
+.cc-arrow image {{ -gtk-icon-size: 12px; }}
+.cc-arrow:hover {{ background: rgba(70,70,70,0.95); color: #fff; }}
+.cc-dot {{
+  min-width: 7px; min-height: 7px; padding: 0; border-radius: 999px; border: none; box-shadow: none;
+  background: rgba(255,255,255,0.3);
+}}
+.cc-dot.active {{ min-width: 30px; background: #fff; }}
+.notch-list {{ background: rgba(255,255,255,0.05); border-radius: 14px; padding: 4px; }}
+.notch-list row {{ background: transparent; padding: 0; }}
+.notch-row {{
+  background: transparent; border: none; box-shadow: none; color: #fff;
+  border-radius: 10px; padding: 6px 10px; min-height: 0; font-size: 13px;
+}}
+.notch-row:hover {{ background: rgba(255,255,255,0.08); }}
+.notch-row-note {{ font-size: 11px; color: rgba(255,255,255,0.5); }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{ background: rgba(255,255,255,0.2); min-width: 4px; border-radius: 4px; }}
 "#

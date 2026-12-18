@@ -5,6 +5,8 @@
 use gtk::prelude::*;
 
 pub const WIDTH: i32 = 600;
+/// The Control tab is wider: sliders plus a 3-column grid.
+pub const CONTROL_WIDTH: i32 = 700;
 
 pub struct ExpandedView {
     pub root: gtk::Box,
@@ -31,6 +33,7 @@ impl ExpandedView {
         stack.set_transition_duration(160);
         stack.set_vexpand(true);
         stack.set_vhomogeneous(false); // height follows the visible page
+        stack.set_hhomogeneous(false); // so does width (Control is wider)
 
         let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
         for (name, title, page) in pages {
@@ -70,7 +73,12 @@ impl ExpandedView {
 
     /// Height the open notch needs for what it shows now.
     pub fn natural_height(&self) -> i32 {
-        self.root.measure(gtk::Orientation::Vertical, WIDTH).1
+        self.root.measure(gtk::Orientation::Vertical, self.width()).1
+    }
+
+    /// Width of the open notch for the current tab.
+    pub fn width(&self) -> i32 {
+        if self.current_tab().as_deref() == Some("control") { CONTROL_WIDTH } else { WIDTH }
     }
 
     pub fn current_tab(&self) -> Option<String> {
