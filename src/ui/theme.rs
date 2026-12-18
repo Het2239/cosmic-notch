@@ -26,9 +26,8 @@ const FALLBACK_ACCENT: gdk::RGBA = gdk::RGBA::new(0.388, 0.816, 0.875, 1.0);
 
 pub fn load() -> Theme {
     let is_dark = read(MODE, "is_dark").is_none_or(|s| s.trim() == "true");
-    let accent = read(if is_dark { DARK } else { LIGHT }, "accent")
-        .and_then(|s| parse_first_rgb(&s))
-        .unwrap_or(FALLBACK_ACCENT);
+    let mode = if is_dark { DARK } else { LIGHT };
+    let accent = read(mode, "accent").and_then(|s| parse_first_rgb(&s)).unwrap_or(FALLBACK_ACCENT);
     let military_time = read(CLOCK, "military_time").is_some_and(|s| s.trim() == "true");
     Theme { is_dark, accent, military_time }
 }
@@ -193,6 +192,18 @@ window.notch-surface {{ background: transparent; }}
 }}
 .notch-msg-model {{ color: rgba(255,255,255,0.92); font-size: 13px; padding: 0 2px; }}
 .notch-msg-model link {{ color: #8ab4f8; }}
+/* Workspace dots and status icons (closed notch, Control header) */
+.notch-idle {{ color: rgba(255,255,255,0.92); }}
+.notch-status image {{ -gtk-icon-size: 14px; }}
+.notch-status-label {{ font-size: 12px; font-weight: 600; font-feature-settings: "tnum"; }}
+.ws-dot {{ background: rgba(255,255,255,0.35); min-width: 7px; min-height: 7px; border-radius: 999px; }}
+.ws-dot.active {{ background: {accent}; min-width: 18px; }}
+.ws-dot.urgent {{ background: #ff6b5e; }}
+.ws-dots.interactive {{ padding: 6px 8px; border-radius: 999px; }}
+.ws-dots.interactive:hover {{ background: rgba(255,255,255,0.08); }}
+.ws-dots.interactive .ws-dot {{ min-width: 9px; min-height: 9px; }}
+.ws-dots.interactive .ws-dot.active {{ min-width: 24px; }}
+
 /* Control center */
 .cc-title {{ font-size: 17px; font-weight: 700; color: #fff; }}
 .cc-date {{ font-size: 15px; font-weight: 600; color: #fff; }}

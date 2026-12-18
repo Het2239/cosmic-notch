@@ -103,7 +103,7 @@ impl Default for NotchConfig {
             floating_gap: 6,
             idle_height: 36,
             idle_left: Slot::Clock,
-            idle_right: Slot::Empty,
+            idle_right: Slot::Status,
             open_on: OpenOn::Hover,
             hover_delay_ms: 150,
             remember_tab: true,
@@ -142,6 +142,10 @@ pub enum Slot {
     Date,
     Cpu,
     Ram,
+    /// Workspace dots.
+    Workspaces,
+    /// Network, Bluetooth, Do Not Disturb and battery.
+    Status,
     Empty,
 }
 
@@ -163,8 +167,8 @@ monitor = ""              # connector name, e.g. "eDP-1"; empty = let COSMIC cho
 style = "hanging"         # "hanging" (over the panel, shows the clock) or "floating" (below the panel)
 floating_gap = 6          # px between the panel and the floating pill
 idle_height = 36          # 28–48
-idle_left = "clock"       # clock | date | cpu | ram | empty
-idle_right = "empty"
+idle_left = "clock"       # clock | date | cpu | ram | workspaces | status | empty
+idle_right = "status"
 open_on = "hover"         # "hover" or "click"
 hover_delay_ms = 150
 remember_tab = true       # reopen on the tab you used last

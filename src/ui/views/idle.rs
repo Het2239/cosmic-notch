@@ -1,21 +1,25 @@
-//! The closed notch: a left and a right slot (clock, date, CPU, RAM or
-//! empty). While media plays it also shows the cover on the left and the
+//! The closed notch: a left and a right slot (clock, date, CPU, RAM,
+//! workspace dots, status icons or empty). While media plays it also shows the cover on the left and the
 //! bars on the right (the plan's "compact" look), and the media takes the
 //! place of the right slot.
+
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
 use super::bars::Bars;
+use super::status::{StatusIcons, WorkspaceDots};
 use crate::config::Slot;
+use crate::system::{Update, workspaces};
 
 /// Extra width for the cover and bars.
 const MEDIA_EXTRA: f32 = 72.0;
 
 pub struct IdleView {
     pub root: gtk::CenterBox,
-    left: gtk::Label,
-    right: gtk::Label,
+    left: SlotView,
+    right: SlotView,
     thumb: gtk::Image,
     bars: Bars,
     slots: (Slot, Slot),
@@ -40,8 +44,8 @@ impl IdleView {
         bars.set_margin_end(14);
         Self {
             root,
-            left: gtk::Label::new(None),
-            right: gtk::Label::new(None),
+            left: SlotView::new(),
+            right: SlotView::new(),
             thumb,
             bars,
             slots: (Slot::Empty, Slot::Empty),
@@ -72,13 +76,27 @@ impl IdleView {
         self.bars.set_color(tint);
     }
 
+    /// Network, Bluetooth and battery for `status` slots.
+    pub fn apply_status(&self, u: &Update) {
+        self.left.status.apply(u);
+        self.right.status.apply(u);
+    }
+
+    /// The workspaces of the notch's monitor, for `workspaces` slots.
+    pub fn set_workspaces(&self, group: Option<&workspaces::Group>) {
+        self.left.dots.set(group);
+        self.right.dots.set(group);
+    }
+
     fn layout(&self) {
-        let (l, r) = (&self.left, &self.right);
+        let (left, right) = self.slots;
+        self.left.show(left);
+        self.right.show(right);
+        let (l, r) = (&self.left.root, &self.right.root);
         // Clearing the slots unparents the widgets.
         self.root.set_start_widget(None::<&gtk::Widget>);
         self.root.set_center_widget(None::<&gtk::Widget>);
         self.root.set_end_widget(None::<&gtk::Widget>);
-        let (left, right) = self.slots;
         if self.media {
             l.set_margin_start(0);
             r.set_margin_end(0);
@@ -108,14 +126,27 @@ impl IdleView {
 
     /// Width the closed notch needs for what it shows.
     pub fn width(&self) -> f32 {
-        let filled = [self.slots.0, self.slots.1].iter().filter(|s| **s != Slot::Empty).count();
+        let (left, right) = self.slots;
+        let (lw, rw) = (self.slot_width(left), self.slot_width(right));
         if self.media {
-            return if filled == 0 { 120.0 } else { 200.0 } + MEDIA_EXTRA;
+            // Only one slot shows, between the cover and the bars.
+            let shown = if left == Slot::Empty { rw } else { lw };
+            return if shown == 0.0 { 120.0 } else { (shown + 70.0).max(200.0) } + MEDIA_EXTRA;
         }
-        match filled {
-            0 => 180.0,
-            1 => 200.0,
-            _ => 260.0,
+        match (lw > 0.0, rw > 0.0) {
+            (false, false) => 180.0,
+            (true, true) => (lw + rw + 110.0).max(260.0),
+            _ => (lw + rw + 70.0).max(200.0),
+        }
+    }
+
+    /// Rough width of a slot's content.
+    fn slot_width(&self, slot: Slot) -> f32 {
+        match slot {
+            Slot::Empty => 0.0,
+            Slot::Workspaces => self.left.dots.count().max(1) as f32 * 12.0 + 12.0,
+            Slot::Status => 110.0,
+            _ => 70.0,
         }
     }
 
@@ -124,21 +155,54 @@ impl IdleView {
         let (l, r) = self.slots;
         let lt = self.text(l, military_time);
         let rt = self.text(r, military_time);
-        self.left.set_label(&lt);
-        self.right.set_label(&rt);
+        self.left.label.set_label(&lt);
+        self.right.label.set_label(&rt);
+        if l == Slot::Status || r == Slot::Status {
+            let dnd = crate::system::dnd::read();
+            self.left.status.set_dnd(dnd);
+            self.right.status.set_dnd(dnd);
+        }
     }
 
     fn text(&mut self, slot: Slot, military_time: bool) -> String {
         let now = glib::DateTime::now_local().ok();
         let fmt = |f: &str| now.as_ref().and_then(|n| n.format(f).ok()).map(|s| s.to_string()).unwrap_or_default();
         match slot {
-            Slot::Empty => String::new(),
+            Slot::Empty | Slot::Workspaces | Slot::Status => String::new(),
             Slot::Clock if military_time => fmt("%H:%M"),
             Slot::Clock => fmt("%-I:%M %p"),
             Slot::Date => fmt("%a %-d %b"),
             Slot::Cpu => self.cpu.sample().map_or_else(String::new, |p| format!("CPU {p:.0}%")),
             Slot::Ram => ram_percent().map_or_else(String::new, |p| format!("RAM {p:.0}%")),
         }
+    }
+}
+
+/// One side of the closed notch: text, workspace dots or status icons.
+struct SlotView {
+    root: gtk::Box,
+    label: gtk::Label,
+    dots: Rc<WorkspaceDots>,
+    status: StatusIcons,
+}
+
+impl SlotView {
+    fn new() -> Self {
+        let label = gtk::Label::new(None);
+        let dots = WorkspaceDots::new(None);
+        let status = StatusIcons::new();
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        root.set_valign(gtk::Align::Center);
+        root.append(&label);
+        root.append(&dots.root);
+        root.append(&status.root);
+        Self { root, label, dots, status }
+    }
+
+    fn show(&self, slot: Slot) {
+        self.label.set_visible(!matches!(slot, Slot::Workspaces | Slot::Status));
+        self.dots.root.set_visible(slot == Slot::Workspaces);
+        self.status.root.set_visible(slot == Slot::Status);
     }
 }
 

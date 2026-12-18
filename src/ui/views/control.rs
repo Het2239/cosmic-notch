@@ -17,7 +17,6 @@
 //! Do Not Disturb is a COSMIC config file, read and written here.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -27,8 +26,10 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::media::{self, MediaState, Status};
 use crate::system::power::Action;
-use crate::system::{Command, Update, bluetooth, network, power, sound};
+use crate::system::{Command, Update, bluetooth, dnd, keyboard, network, power, sound, workspaces};
+use crate::ui::icons::{battery_icon, battery_text, network_look, profile_look, volume_icon, wifi_icon};
 use crate::ui::views::bars::Bars;
+use crate::ui::views::status::WorkspaceDots;
 use crate::ui::views::vslider::VSlider;
 
 /// After the user moves a slider, ignore incoming values this long so it
@@ -61,6 +62,7 @@ pub struct ControlView {
     date_label: gtk::Label,
     time_label: gtk::Label,
     bars: Bars,
+    ws_dots: Rc<WorkspaceDots>,
     military: Cell<bool>,
 
     // sliders
@@ -91,6 +93,8 @@ pub struct ControlView {
     profile: Tile,
     output: Tile,
     battery_tile: Tile,
+    tiling: Tile,
+    keyboard: Tile,
 
     // list page
     list_title: gtk::Label,
@@ -118,7 +122,11 @@ pub struct ControlView {
     dnd_on: Cell<bool>,
     /// Bluetooth was on when airplane mode started (restored after).
     bt_before_airplane: Cell<bool>,
-    _dnd_monitor: RefCell<Option<gio::FileMonitor>>,
+    ws_cmd: UnboundedSender<workspaces::Command>,
+    /// The workspaces of the notch's monitor.
+    workspaces: RefCell<Option<workspaces::Group>>,
+    /// Do Not Disturb and keyboard layout files.
+    monitors: RefCell<Vec<gio::FileMonitor>>,
 }
 
 /// A tile: a round icon button and a text area. Wi-Fi and Bluetooth toggle
@@ -180,6 +188,7 @@ impl ControlView {
     pub fn new(
         cmd: UnboundedSender<Command>,
         media_cmd: UnboundedSender<media::Command>,
+        ws_cmd: UnboundedSender<workspaces::Command>,
         on_resize: impl Fn() + 'static,
         on_close: impl Fn() + 'static,
     ) -> Rc<Self> {
@@ -213,6 +222,9 @@ impl ControlView {
         header.append(&gap);
         header.append(&time_label);
         header.append(&right_spacer);
+        // Workspaces, as COSMIC's top bar had them: click, scroll.
+        let ws_dots = WorkspaceDots::new(Some(ws_cmd.clone()));
+        header.append(&ws_dots.root);
         header.append(&bars);
         // Line the header up with the body, inside the arrow gutters.
         header.set_margin_start(22);
@@ -276,16 +288,26 @@ impl ControlView {
         main.attach(&squares, 2, 1, 1, 1);
 
         // ---- page 2
-        let profile = Tile::new("power-profile-balanced-symbolic", "Power mode");
-        let output = Tile::new("audio-speakers-symbolic", "Sound output");
+        let profile = Tile::new("power-profile-balanced-symbolic", "Power");
+        let output = Tile::new("audio-speakers-symbolic", "Output");
         let battery_tile = Tile::new("battery-good-symbolic", "Battery");
-        let settings = Tile::new("preferences-system-symbolic", "Settings");
-        settings.subtitle.set_label("COSMIC Settings");
+        let tiling = Tile::new("com.system76.CosmicAppletTiling-symbolic", "Auto-tiling");
+        let keyboard = Tile::new("input-keyboard-symbolic", "Keyboard");
+        let apps = square_button("view-app-grid-symbolic", "Applications");
+        let overview = square_button("preferences-workspaces-symbolic", "Workspaces overview");
+        let settings = square_button("preferences-system-symbolic", "Settings");
+        let squares2 = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        squares2.set_homogeneous(true);
+        squares2.append(&apps);
+        squares2.append(&overview);
+        squares2.append(&settings);
         let more = grid();
         more.attach(&profile.root, 0, 0, 1, 1);
         more.attach(&output.root, 1, 0, 1, 1);
         more.attach(&battery_tile.root, 2, 0, 1, 1);
-        more.attach(&settings.root, 0, 1, 1, 1);
+        more.attach(&tiling.root, 0, 1, 1, 1);
+        more.attach(&keyboard.root, 1, 1, 1, 1);
+        more.attach(&squares2, 2, 1, 1, 1);
 
         // ---- list page
         let list_back = back_button();
@@ -410,6 +432,7 @@ impl ControlView {
             date_label,
             time_label,
             bars,
+            ws_dots,
             military: Cell::new(false),
             brightness,
             volume,
@@ -432,6 +455,8 @@ impl ControlView {
             profile,
             output,
             battery_tile,
+            tiling,
+            keyboard,
             list_title,
             list_switch,
             list,
@@ -450,11 +475,13 @@ impl ControlView {
             power_state: RefCell::default(),
             dnd_on: Cell::new(false),
             bt_before_airplane: Cell::new(true),
-            _dnd_monitor: RefCell::new(None),
+            ws_cmd,
+            workspaces: RefCell::new(None),
+            monitors: RefCell::new(Vec::new()),
         });
         view.me.replace(Rc::downgrade(&view));
-        view.wire(&lock, &shot, &power_b, &settings, &list_back, &power_back, &pw_connect);
-        view.watch_dnd();
+        view.wire(&lock, &shot, &power_b, [&apps, &overview, &settings], &list_back, &power_back, &pw_connect);
+        view.watch_files();
         view.refresh_all();
         view.refresh_clock();
         view.set_media(&MediaState::default());
@@ -468,7 +495,7 @@ impl ControlView {
         lock: &gtk::Button,
         shot: &gtk::Button,
         power_b: &gtk::Button,
-        settings: &Tile,
+        [apps, overview, settings]: [&gtk::Button; 3],
         list_back: &gtk::Button,
         power_back: &gtk::Button,
         pw_connect: &gtk::Button,
@@ -501,8 +528,14 @@ impl ControlView {
         for w in [&self.output.circle, &self.output.body] {
             on(w, |v| v.open_list(List::Outputs));
         }
-        for w in [&settings.circle, &settings.body] {
-            on(w, |v| v.launch(&["cosmic-settings"], false));
+        on(apps, |v| v.launch(&["cosmic-app-library"], true));
+        on(overview, |v| v.launch(&["cosmic-workspaces"], true));
+        on(settings, |v| v.launch(&["cosmic-settings"], false));
+        for w in [&self.tiling.circle, &self.tiling.body] {
+            on(w, |v| v.toggle_tiling());
+        }
+        for w in [&self.keyboard.circle, &self.keyboard.body] {
+            on(w, |v| v.next_layout());
         }
         on(&self.media_play, |v| {
             let _ = v.media_cmd.send(media::Command::PlayPause);
@@ -585,7 +618,7 @@ impl ControlView {
 
     // ---- pages -------------------------------------------------------------
 
-    fn show_page(&self, i: usize) {
+    pub fn show_page(&self, i: usize) {
         let i = i.min(PAGES.len() - 1);
         let dir = if i >= self.page.get() {
             gtk::StackTransitionType::SlideLeft
@@ -709,6 +742,59 @@ impl ControlView {
         self.refresh_net();
         self.refresh_power();
         self.refresh_dnd();
+        self.refresh_workspaces();
+        self.refresh_keyboard();
+    }
+
+    /// The workspaces of the notch's monitor (or `None` without the
+    /// workspace protocol).
+    pub fn set_workspaces(&self, group: Option<&workspaces::Group>) {
+        self.workspaces.replace(group.cloned());
+        self.refresh_workspaces();
+    }
+
+    fn active_workspace(&self) -> Option<workspaces::Workspace> {
+        self.workspaces.borrow().as_ref()?.workspaces.iter().find(|w| w.active).cloned()
+    }
+
+    fn refresh_workspaces(&self) {
+        self.ws_dots.set(self.workspaces.borrow().as_ref());
+        match self.active_workspace().and_then(|w| w.tiling) {
+            Some(on) => self.tiling.set(on, "com.system76.CosmicAppletTiling-symbolic", if on { "On for this workspace" } else { "Off" }),
+            None => self.tiling.set(false, "com.system76.CosmicAppletTiling-symbolic", "Unavailable"),
+        }
+    }
+
+    fn toggle_tiling(&self) {
+        match self.active_workspace() {
+            Some(w) if w.tiling.is_some() => {
+                let on = !w.tiling.unwrap_or(false);
+                let _ = self.ws_cmd.send(workspaces::Command::SetTiling(w.key, on));
+            }
+            _ => self.show_status("Auto-tiling isn't available here"),
+        }
+    }
+
+    fn refresh_keyboard(&self) {
+        let layouts = keyboard::layouts();
+        let sub = match layouts.as_slice() {
+            [] => "Layouts…".to_owned(),
+            [one] => keyboard::label(one),
+            [cur, next, ..] => format!("{} · next {}", keyboard::label(cur), keyboard::label(next)),
+        };
+        self.keyboard.set(false, "input-keyboard-symbolic", &sub);
+    }
+
+    /// The next layout; with only one, COSMIC's keyboard settings.
+    fn next_layout(&self) {
+        if keyboard::layouts().len() < 2 {
+            self.launch(&["cosmic-settings", "keyboard"], false);
+            return;
+        }
+        match keyboard::cycle() {
+            Ok(()) => self.refresh_keyboard(),
+            Err(e) => self.show_status(&e),
+        }
     }
 
     fn refresh_sound(&self) {
@@ -728,15 +814,7 @@ impl ControlView {
     /// Wi-Fi, Bluetooth and airplane mode (which depends on both).
     fn refresh_net(&self) {
         {
-            let n = self.net.borrow();
-            let (on, icon, sub) = match &n.primary {
-                _ if !n.wifi_enabled && n.has_wifi => (false, "network-wireless-disabled-symbolic".to_owned(), "Off".to_owned()),
-                Some(p) if p.kind == network::Kind::Wifi => (true, wifi_icon(p.strength.unwrap_or(0)), p.name.clone()),
-                Some(p) if p.kind == network::Kind::Wired => (true, "network-wired-symbolic".into(), "Wired".into()),
-                Some(p) if p.kind == network::Kind::Vpn => (true, "network-vpn-symbolic".into(), p.name.clone()),
-                Some(p) => (true, "network-wired-symbolic".into(), p.name.clone()),
-                None => (n.wifi_enabled, "network-wireless-offline-symbolic".into(), "On".into()),
-            };
+            let (on, icon, sub) = network_look(&self.net.borrow());
             self.wifi.set(on, &icon, &sub);
         }
         {
@@ -970,9 +1048,8 @@ impl ControlView {
     fn launch(&self, argv: &[&str], close_first: bool) {
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let run = move || {
-            if let Err(e) = std::process::Command::new(&argv[0]).args(&argv[1..]).spawn() {
-                eprintln!("[cosmic-notch] {}: {e}", argv[0]);
-            }
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            crate::ui::launch(&argv);
         };
         (self.on_close)();
         if close_first {
@@ -1035,20 +1112,8 @@ impl ControlView {
 
     // ---- Do Not Disturb (COSMIC config file) ---------------------------------
 
-    fn dnd_path() -> PathBuf {
-        glib::user_config_dir().join("cosmic/com.system76.CosmicNotifications/v1/do_not_disturb")
-    }
-
-    fn read_dnd() -> bool {
-        std::fs::read_to_string(Self::dnd_path()).map(|s| s.trim() == "true").unwrap_or(false)
-    }
-
     fn set_dnd(&self, on: bool) {
-        let path = Self::dnd_path();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        match std::fs::write(&path, if on { "true" } else { "false" }) {
+        match dnd::write(on) {
             Ok(()) => {
                 self.dnd_on.set(on);
                 self.refresh_dnd();
@@ -1057,18 +1122,25 @@ impl ControlView {
         }
     }
 
-    fn watch_dnd(self: &Rc<Self>) {
-        self.dnd_on.set(Self::read_dnd());
-        let file = gio::File::for_path(Self::dnd_path());
-        if let Ok(m) = file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
-            let weak = Rc::downgrade(self);
-            m.connect_changed(move |_, _, _, _| {
-                if let Some(v) = weak.upgrade() {
-                    v.dnd_on.set(Self::read_dnd());
-                    v.refresh_dnd();
+    /// Do Not Disturb and the keyboard layouts live in COSMIC config files.
+    fn watch_files(self: &Rc<Self>) {
+        self.dnd_on.set(dnd::read());
+        for path in [dnd::path(), keyboard::path()] {
+            let file = gio::File::for_path(&path);
+            match file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
+                Ok(m) => {
+                    let weak = Rc::downgrade(self);
+                    m.connect_changed(move |_, _, _, _| {
+                        if let Some(v) = weak.upgrade() {
+                            v.dnd_on.set(dnd::read());
+                            v.refresh_dnd();
+                            v.refresh_keyboard();
+                        }
+                    });
+                    self.monitors.borrow_mut().push(m);
                 }
-            });
-            self._dnd_monitor.replace(Some(m));
+                Err(e) => eprintln!("[cosmic-notch] can't watch {}: {e}", path.display()),
+            }
         }
     }
 }
@@ -1163,82 +1235,5 @@ fn set_row_note(row: &gtk::Button, text: &str) {
             l.set_label(text);
         }
         c = w.next_sibling();
-    }
-}
-
-fn volume_icon(volume: u32, muted: bool) -> &'static str {
-    match volume {
-        _ if muted => "audio-volume-muted-symbolic",
-        0 => "audio-volume-muted-symbolic",
-        1..34 => "audio-volume-low-symbolic",
-        34..67 => "audio-volume-medium-symbolic",
-        _ => "audio-volume-high-symbolic",
-    }
-}
-
-fn wifi_icon(strength: u8) -> String {
-    let level = match strength {
-        80.. => "excellent",
-        55.. => "good",
-        30.. => "ok",
-        5.. => "weak",
-        _ => "none",
-    };
-    format!("network-wireless-signal-{level}-symbolic")
-}
-
-fn profile_look(p: &str) -> (&'static str, &'static str) {
-    match p {
-        "power-saver" => ("power-profile-power-saver-symbolic", "Battery saver"),
-        "performance" => ("power-profile-performance-symbolic", "Performance"),
-        _ => ("power-profile-balanced-symbolic", "Balanced"),
-    }
-}
-
-fn battery_icon(b: &power::Battery) -> String {
-    if b.full {
-        return "battery-full-charged-symbolic".into();
-    }
-    let level = ((b.percent / 10.0).round() as i64 * 10).clamp(0, 100);
-    if b.charging { format!("battery-level-{level}-charging-symbolic") } else { format!("battery-level-{level}-symbolic") }
-}
-
-fn battery_text(b: &power::Battery) -> String {
-    let pct = format!("{} %", b.percent.round());
-    let time = b.secs_left.map(|s| {
-        let m = (s + 30) / 60;
-        if m >= 60 { format!("{} h {} min", m / 60, m % 60) } else { format!("{m} min") }
-    });
-    match (b.full, b.charging, time) {
-        (true, _, _) => format!("{pct} · Fully charged"),
-        (_, true, Some(t)) => format!("{pct} · Charging, full in {t}"),
-        (_, true, None) => format!("{pct} · Charging"),
-        (_, false, Some(t)) => format!("{pct} · {t} left"),
-        (_, false, None) => pct,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn battery_texts() {
-        let b = |percent, charging, full, secs_left| power::Battery { percent, charging, full, secs_left };
-        assert_eq!(battery_text(&b(100.0, false, true, None)), "100 % · Fully charged");
-        assert_eq!(battery_text(&b(78.4, false, false, Some(7800))), "78 % · 2 h 10 min left");
-        assert_eq!(battery_text(&b(40.0, true, false, Some(2400))), "40 % · Charging, full in 40 min");
-        assert_eq!(battery_icon(&b(76.0, false, false, None)), "battery-level-80-symbolic");
-        assert_eq!(battery_icon(&b(33.0, true, false, None)), "battery-level-30-charging-symbolic");
-    }
-
-    #[test]
-    fn wifi_and_volume_icons() {
-        assert_eq!(wifi_icon(90), "network-wireless-signal-excellent-symbolic");
-        assert_eq!(wifi_icon(63), "network-wireless-signal-good-symbolic");
-        assert_eq!(wifi_icon(2), "network-wireless-signal-none-symbolic");
-        assert_eq!(volume_icon(50, true), "audio-volume-muted-symbolic");
-        assert_eq!(volume_icon(20, false), "audio-volume-low-symbolic");
-        assert_eq!(volume_icon(90, false), "audio-volume-high-symbolic");
     }
 }

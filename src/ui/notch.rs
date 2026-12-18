@@ -18,7 +18,7 @@ use super::views::idle::IdleView;
 use super::views::control::ControlView;
 use super::views::gemini::GeminiView;
 use super::views::media::MediaView;
-use crate::config::{self, Config, NotchColor, OpenOn, Style};
+use crate::config::{self, Config, NotchColor, OpenOn, Slot, Style};
 use crate::gemini::Context;
 use crate::lyrics::Lyrics;
 use crate::media::mpris::{self, Event};
@@ -111,6 +111,8 @@ pub struct Notch {
     /// A style change waiting for the fade-out to finish.
     pending_style: Cell<Option<Style>>,
     placed_monitor: RefCell<Option<String>>,
+    /// All workspace groups; the notch shows its monitor's.
+    workspaces: RefCell<crate::system::workspaces::State>,
 
     springs: RefCell<Springs>,
     /// The AI glow around the pill, and its rotation (degrees).
@@ -179,11 +181,13 @@ impl Notch {
 
         // Control center: system backends feed the Control tab.
         let (sys_rx, sys_cmd) = crate::system::start();
+        let (ws_rx, ws_cmd) = crate::system::workspaces::start();
         let control = {
             let (m1, m2) = (me.clone(), me.clone());
             ControlView::new(
                 sys_cmd,
                 media_cmd.clone(),
+                ws_cmd,
                 move || {
                     if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
                         n.retarget();
@@ -230,6 +234,7 @@ impl Notch {
             placed_style: Cell::new(None),
             pending_style: Cell::new(None),
             placed_monitor: RefCell::new(None),
+            workspaces: RefCell::default(),
             springs: RefCell::new(Springs::new(fast)),
             glow: RefCell::new(Spring::smooth(0.0)),
             glow_phase: Cell::new(0.0),
@@ -278,7 +283,16 @@ impl Notch {
         glib::spawn_future_local(async move {
             while let Ok(u) = sys_rx.recv().await {
                 let Some(n) = weak.upgrade() else { break };
+                n.idle.borrow().apply_status(&u);
                 n.control.apply(u);
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(st) = ws_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.workspaces.replace(st);
+                n.show_workspaces();
             }
         });
         let weak = Rc::downgrade(&n);
@@ -293,6 +307,7 @@ impl Notch {
         n.window.connect_map(move |win| {
             if let Some(n) = weak.upgrade() {
                 n.update_input_region();
+                n.show_workspaces(); // the monitor is known now
                 if let Some(r) = win.renderer() {
                     eprintln!("[cosmic-notch] renderer: {}", r.type_().name());
                 }
@@ -308,9 +323,14 @@ impl Notch {
             let weak = Rc::downgrade(&n);
             let tab = tab.to_string_lossy().into_owned();
             glib::timeout_add_local_once(Duration::from_millis(1200), move || {
-                if let Some(n) = weak.upgrade() {
+                if let Some(n) = weak.upgrade() && tab != "idle" {
                     n.expand();
-                    n.expanded.show_tab(&tab);
+                    // "idle" keeps it closed; "control:2" opens the Control tab's second page.
+                    let (tab, page) = tab.split_once(':').unwrap_or((&tab, "1"));
+                    n.expanded.show_tab(tab);
+                    if let Ok(p) = page.parse::<usize>() {
+                        n.control.show_page(p.saturating_sub(1));
+                    }
                 }
             });
             if let Some(png) = std::env::var_os("COSMIC_NOTCH_DEBUG_PNG") {
@@ -379,6 +399,7 @@ impl Notch {
 
         if *self.placed_monitor.borrow() != Some(c.monitor.clone()) {
             self.place_on_monitor(&c.monitor);
+            self.show_workspaces();
         }
 
         if first {
@@ -616,6 +637,32 @@ impl Notch {
             }
         }
         self.placed_style.set(Some(style));
+    }
+
+    /// The notch's monitor: the configured one, else where COSMIC put it.
+    fn connector(&self) -> Option<String> {
+        let c = self.cfg.borrow().notch.monitor.clone();
+        if !c.is_empty() {
+            return Some(c);
+        }
+        let surface = self.window.surface()?;
+        gdk::Display::default()?.monitor_at_surface(&surface)?.connector().map(|c| c.to_string())
+    }
+
+    /// Hands this monitor's workspaces to the closed notch and Control tab.
+    fn show_workspaces(self: &Rc<Self>) {
+        let connector = self.connector();
+        let st = self.workspaces.borrow();
+        let group = st.group_for(connector.as_deref());
+        self.idle.borrow().set_workspaces(group);
+        self.control.set_workspaces(group);
+        drop(st);
+        let c = self.cfg.borrow();
+        let shows_dots = [c.notch.idle_left, c.notch.idle_right].contains(&Slot::Workspaces);
+        drop(c);
+        if shows_dots {
+            self.retarget(); // the closed notch's width follows the count
+        }
     }
 
     fn place_on_monitor(&self, connector: &str) {

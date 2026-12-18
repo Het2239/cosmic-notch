@@ -83,22 +83,22 @@ A notch in the style of the Mac "Dynamic Island" that sits at the top centre of 
 - Click one to open it in Gmail in your browser. This is the one action that does open a browser, and only on purpose.
 - A "Summarise my inbox" button that sends the messages to Gemini.
 
-### 2.6 Control center and bar (replaces COSMIC's top bar)
+### 2.6 Control center (replaces COSMIC's top bar)
 Added 18 Dec 2026: the notch takes over everything in COSMIC's top bar, and COSMIC's bar is hidden.
 
-- **Bar:** a thin strip across the top, as tall as the idle notch (32 px), with the notch in the middle. Windows stay below it (exclusive zone), like the panel today. Background `theme` (like COSMIC's panel, so the black notch stands out) or `black` (one black strip, MacBook style).
-  - **Left:** app library button, workspace dots (click to switch, scroll to cycle), tray icons.
-  - **Right:** keyboard layout (only with more than one), then status icons: network, Bluetooth (when on), volume, battery %, Do Not Disturb (when on). Clicking any status icon opens the notch on the **Control** tab.
-  - **Centre:** the notch, unchanged (clock, media, AI).
+- **No bar:** COSMIC's top bar is removed completely and nothing replaces it as a strip (decided 18 Dec 2026). Everything it did lives in the notch:
+  - **Closed notch:** each side shows one of clock, date, CPU, RAM, `workspaces` (dots) or `status` (Do Not Disturb, network, Bluetooth, battery %). Default: clock left, status right.
+  - **Control tab header:** workspace dots (click to switch, scroll to cycle, click the current one for the overview).
+  - **Control tab, page 2:** auto-tiling for the current workspace, keyboard layout, app library, workspaces overview, Settings.
 - **Control tab** (in the notch):
   - Tiles: Wi-Fi, Bluetooth, Do Not Disturb, power profile (battery saver / balanced / performance), auto-tiling. A tile's arrow opens its list: Wi-Fi networks (connect to saved or open ones; a password field for new ones), Bluetooth devices (connect or disconnect).
   - Sliders: volume (with mute and output device), screen brightness, keyboard backlight when there is one.
   - Battery line: "78 % · 2 h 10 min left" or "Charging · full in 40 min".
   - Keyboard layout switch, when there's more than one.
   - Power row: lock, log out, suspend, restart, shut down. Log out, restart and shut down ask "tap again to confirm".
-- **Tray icons:** background apps' icons (Discord, Steam …). Left click activates the app, right click opens its menu as a popover.
+- **Tray icons:** background apps' icons (Discord, Steam …), in the notch. Left click activates the app, right click opens its menu as a popover.
 - **Not carried over:** the notification history list. COSMIC keeps it inside its panel applet, so it goes away with the bar. Notifications still pop up as usual, and Do Not Disturb works.
-- **Hiding COSMIC's bar:** with `[bar] enabled = true`, the notch hides COSMIC's panel (saving the old setting) and shows its own bar; `enabled = false` puts COSMIC's panel back. COSMIC Settings → Desktop → Panel can also turn it back on.
+- **Hiding COSMIC's bar:** the notch hides COSMIC's panel (saving the old setting) and can put it back. COSMIC Settings → Desktop → Panel can also turn it back on.
 
 ---
 
@@ -283,12 +283,11 @@ Rule: anything that **creates, sends or deletes** shows a confirm chip in the no
 
 ---
 
-### 4.12 Control center and bar (`ui::bar`, `ui::views::control`, `system`)
+### 4.12 Control center (`ui::views::{control, status}`, `system`)
 Each part talks to the same service COSMIC's own applet uses (checked on this machine 18 Dec 2026):
 
 | Part | Backend |
 |---|---|
-| Bar surface | 2nd layer surface: Top layer, anchored top + left + right, height = idle height, exclusive zone = height. The notch stays on its own Overlay surface above it |
 | Volume, output device | PipeWire through `pactl -f json` (state) and `pactl subscribe` (changes); set with `pactl set-sink-*` |
 | Network, Wi-Fi | NetworkManager on the system bus (state, Wi-Fi on/off, access points, activate a connection) |
 | Bluetooth | BlueZ on the system bus (adapter power, paired devices, connect/disconnect) |
@@ -306,6 +305,8 @@ Each part talks to the same service COSMIC's own applet uses (checked on this ma
 
 - **Built (5a, 18 Dec 2026):** `system::{sound, network, bluetooth, power}` backends, each re-reading its service on any signal under its object path (debounced 120 ms) and sending its whole state; commands run as separate tasks. Control tab (Music · Control · ✦ AI): Wi-Fi, Bluetooth, Do Not Disturb and power profile tiles; lists for Wi-Fi networks (saved or open connect at once, secured new ones ask for a password inline), Bluetooth devices and sound outputs; volume and brightness sliders (incoming values ignored for 0.9 s after you move one); battery line; power buttons with "tap again" for log out, restart and shut down. A read-only live test (`cargo test -- --ignored`) checks every backend against the real services.
 - Auto-tiling is per workspace on this machine (`autotile_behavior: PerWorkspace`), so its toggle needs the workspace protocol and moves to 5b.
+- **Built (5b, 18 Dec 2026):** `system::workspaces` keeps its own Wayland connection on a thread (`ext-workspace-v1`, plus `zcosmic_workspace_handle_v2` for per-workspace tiling) and sends a snapshot per change; the notch shows its monitor's group. `system::keyboard` rotates the layouts in `xkb_config`; `system::dnd` reads and writes Do Not Disturb. `ui::views::status` has the workspace dots and status icons, used by the closed notch (`workspaces` / `status` slots) and the Control tab (header dots; page 2 auto-tiling and keyboard tiles; app library, overview and Settings buttons). A first try with a separate bar surface was dropped: the notch is the only UI.
+- Licence note: the workspace/tiling protocol comes from the `cosmic-protocols` crate (GPL-3.0), so a packaged build (phase 8) is GPL-3.0.
 
 ## 5. Roadmap
 
@@ -319,9 +320,9 @@ Each phase ends with something that works on your machine.
 | **3. Gemini text** (2–3 days) | API key setup, chat view, streaming, markdown-lite, history | Typing a question gets a streamed answer inside the notch |
 | **4. Gemini voice** (4–5 days) | cpal audio, Live API WebSocket, session resumption, voice orb, captions, barge-in, manual-mic fallback | You speak, Gemini answers out loud within about 1 s; talking over it interrupts it |
 | **5a. Control center: quick settings** (2–3 days) | `system` backends (audio, network, Bluetooth, battery, power profile, brightness, DND, power actions), Control tab | Everything the right side of COSMIC's bar does day to day works from the notch |
-| **5b. Bar, workspaces, tiling, layout** (2 days) | Bar surface with status icons, app library button, workspace dots (`ext-workspace-v1`), auto-tiling, keyboard layout | Switching workspaces, tiling and layout works from the bar |
-| **5c. Tray** (2 days) | StatusNotifierHost, icons, dbusmenu popovers | Discord/Steam tray icons show and their menus work |
-| **5d. Replace COSMIC's bar** (½ day) | Hide/restore COSMIC's panel with backup, exclusive zone, polish | COSMIC's bar is gone and nothing is missing |
+| **5b. Workspaces, tiling, layout, status** (2 days) | Workspace dots (`ext-workspace-v1`) and status icons in the closed notch; workspaces, auto-tiling, keyboard layout and app library in the Control tab | Switching workspaces, tiling and layout works from the notch |
+| **5c. Tray** (2 days) | StatusNotifierHost, icons in the notch, dbusmenu popovers | Discord/Steam tray icons show and their menus work |
+| **5d. Remove COSMIC's bar** (½ day) | Hide/restore COSMIC's panel with backup, polish | COSMIC's bar is gone and nothing is missing |
 | **6. AI actions** (1–2 days) | Function calling in text and voice, reusing the `system` and media backends; confirm chips | "Skip this song", "volume to 30", "turn off Bluetooth" work by voice and text |
 | **7. Google** (3–4 days) | OAuth, keyring, Calendar and Mail tabs, peeks, calendar and Gmail tools | Next meeting shows with a countdown; "any important mail?" gets a spoken summary |
 | **8. Polish and ship** (2–3 days) | Settings panel (style, monitor and so on), fullscreen hide via `wl_watch`, autostart, `.deb` package, error states, limit handling, docs | Installs with `sudo apt install ./cosmic-notch.deb` and starts at login |
@@ -431,7 +432,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 Play YouTube Music (or anything else) in Chrome, Chromium or Firefox, or in any MPRIS player. Nothing else is needed.
 
 ### 7.4b Panel clock (hanging style only)
-The hanging notch covers the panel's centre clock and shows the time itself. To avoid two clocks, remove "Date, time and calendar" from the panel's centre in COSMIC Settings → Desktop → Panel → Configure applets. Once the notch's own bar replaces COSMIC's (phase 5d), this no longer matters.
+The hanging notch covers the panel's centre clock and shows the time itself. To avoid two clocks, remove "Date, time and calendar" from the panel's centre in COSMIC Settings → Desktop → Panel → Configure applets. Once COSMIC's bar is removed (phase 5d), this no longer matters.
 
 ### 7.5 Optional: echo cancellation for voice without headphones
 Enable PipeWire's `echo-cancel` module and select the echo-cancelled mic as default. The README will include a ready-made config snippet.
