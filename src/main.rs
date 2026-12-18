@@ -1,6 +1,7 @@
 //! cosmic-notch: a Dynamic Island-style notch for Pop!_OS COSMIC.
 //! See plan.md for the full design; this is phase 1, the notch shell.
 
+mod audio;
 mod config;
 mod gemini;
 mod lyrics;
@@ -20,11 +21,12 @@ thread_local! {
     static NOTCH: RefCell<Option<Rc<ui::notch::Notch>>> = const { RefCell::new(None) };
 }
 
-const USAGE: &str = "usage: cosmic-notch [toggle | ai]
+const USAGE: &str = "usage: cosmic-notch [toggle | ai | voice]
   (no command)  start the notch
   toggle        open or close the notch
-  ai            open the AI tab, ready to type (bind to a COSMIC shortcut);
-                `gemini` works too";
+  ai            open the AI tab, ready to type (`gemini` works too)
+  voice         start talking to the AI; run again to stop
+Bind `ai` and `voice` to keyboard shortcuts in COSMIC Settings.";
 
 fn main() -> glib::ExitCode {
     // COSMIC_NOTCH_APP_ID lets a dev build run beside an installed one.
@@ -47,6 +49,7 @@ fn main() -> glib::ExitCode {
             None => {}
             Some("toggle") => notch.toggle(),
             Some("ai" | "gemini") => notch.open_gemini(),
+            Some("voice") => notch.voice(),
             Some("-h" | "--help" | "help") => {
                 cmdline.print_literal(&format!("{USAGE}\n"));
             }

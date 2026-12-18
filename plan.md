@@ -200,6 +200,12 @@ This laptop runs in `system76-power` **nvidia** graphics mode, so the COSMIC com
 - **Echo:** without headphones, Gemini can hear itself. Recommend enabling PipeWire's echo-cancel module. As a fallback, a manual mode turns the mic off while Gemini speaks, and you tap to talk again.
 - Tool calls work the same as in text chat, via `toolCall` and `toolResponse` messages.
 - Close the session after 60 s of silence to save quota.
+- **Built (Phase 4, 18 Dec 2026):**
+  - Measured with the user's key (time to session ready / first audio after a question): `gemini-4-live` 1.5 s / 0.5 s, `gemini-3.8-live` 1.3 s / 0.7 s, `gemini-3.1-flash-live-preview` 1.1 s / 0.8 s, `gemini-2.5-flash-native-audio-latest` 1.1 s / 2.8 s. Default `live_model = "gemini-4-live"`, voice `Aoede` (female, chosen by the user; Kore, Leda and Zephyr also checked).
+  - Audio through cpal 0.18 on its ALSA host (PipeWire's ALSA plugin), so no extra system libraries. We ask for 16 kHz mono in and 24 kHz mono out, and resample ourselves if the device refuses. Devices open in ~35 ms.
+  - `mic_mode = auto | full | half` replaces `manual_mic`. `auto` is full duplex (talk over it to interrupt) when the output is headphones or Bluetooth, or the mic is PipeWire's echo-cancel source (asked via `pactl`); otherwise half duplex: the mic is off while the AI speaks, plus 450 ms, and tapping the orb cuts the answer.
+  - Spoken turns land in the chat as messages (from the live transcripts), so typing and talking share one history; the last 6 turns go into the voice session's system prompt.
+  - `cosmic-notch voice` starts talking; a second press ends it. The notch glow turns while a voice session runs, even when closed.
 
 ### 4.6 Tools Gemini can call (`tools`)
 
@@ -337,10 +343,9 @@ lyrics_offset_ms = 0
 [gemini]
 model = "gemini-flash-lite-latest"
 fallback_model = "gemini-3.1-flash-lite"
-live_model = "<live native-audio model name from AI Studio>"
-voice = "<voice name>"
-language = "en-US"         # English only for now
-manual_mic = false         # mic turns off while Gemini speaks (no echo-cancel)
+live_model = "gemini-4-live"
+voice = "Aoede"
+mic_mode = "auto"          # auto | full | half (mic off while the AI speaks)
 save_history = false
 
 [google]

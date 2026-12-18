@@ -164,6 +164,11 @@ window.notch-surface {{ background: transparent; }}
 .notch-ai-badge {{ font-size: 12px; font-weight: 700; }}
 .notch-model {{ font-size: 11px; color: rgba(255,255,255,0.4); margin-left: 6px; }}
 .notch-sparkle {{ font-size: 15px; margin-top: -1px; }}
+.notch-mic {{ min-width: 34px; min-height: 34px; background: rgba(255,255,255,0.08); color: #fff; }}
+.notch-mic:hover {{ background: alpha(#9B72CB, 0.35); color: #fff; }}
+.notch-voice-status {{ font-size: 14px; font-weight: 600; color: rgba(255,255,255,0.85); }}
+.notch-voice-stop {{ min-width: 34px; min-height: 34px; background: rgba(255,255,255,0.10); color: #fff; }}
+.notch-voice-stop:hover {{ background: rgba(255,90,90,0.35); color: #fff; }}
 @keyframes notch-pulse {{ 0% {{ opacity: 0.35; }} 50% {{ opacity: 1; }} 100% {{ opacity: 0.35; }} }}
 .notch-thinking {{ color: #c3b2e6; font-style: italic; animation: notch-pulse 1.4s ease-in-out infinite; }}
 .notch-pill-button {{

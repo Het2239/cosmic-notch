@@ -2,6 +2,10 @@
 //! first use, then a chat with streamed, lightly formatted answers, quick
 //! actions on copied text, and a one-time fallback model when the limit is
 //! hit. Answers carry a gradient ✦ and the notch glows while it works.
+//!
+//! Voice (plan.md 4.5): the mic button swaps the input for a voice bar
+//! (orb, status, stop); what you say and what the AI answers land in the
+//! chat as messages, so typing and talking share one conversation.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,11 +13,13 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
-use crate::config::GeminiConfig;
+use crate::config::{GeminiConfig, MicMode};
+use crate::gemini::live;
 use crate::gemini::text::{self, Error, Event, Request, Turn};
 use crate::gemini::{self, Context, QuickAction};
 use crate::ui::markdown;
 use crate::ui::views::gradient_label::GradientLabel;
+use crate::ui::views::voice_orb::VoiceOrb;
 use crate::{runtime, secrets};
 
 /// Most height the message list takes before it scrolls.
@@ -48,12 +54,28 @@ pub struct GeminiView {
     send: gtk::Button,
     status: gtk::Label,
     model_label: gtk::Label,
+    input_row: gtk::Box,
+    voice_bar: gtk::Box,
+    orb: VoiceOrb,
+    voice_status: gtk::Label,
+    /// The running voice session, if any.
+    voice: RefCell<Option<Voice>>,
+    /// Bumped per voice session so late events from an old one are ignored.
+    voice_id: Cell<u64>,
 
     history: RefCell<Vec<Turn>>,
     /// The answer streaming in: its label, text so far, and the task.
     current: RefCell<Option<Stream>>,
     /// Bumped per request so late events from a stopped one are ignored.
     request_id: Cell<u64>,
+}
+
+struct Voice {
+    cmd: tokio::sync::mpsc::UnboundedSender<live::Command>,
+    half_duplex: bool,
+    /// What the user is saying (bubble + text) and what the AI is saying.
+    heard: Option<(gtk::Label, String)>,
+    said: Option<(gtk::Box, gtk::Label, String)>,
 }
 
 struct Stream {
@@ -230,9 +252,27 @@ impl GeminiView {
         entry.add_css_class("notch-entry");
         let send = small_button("go-up-symbolic", "Send");
         send.add_css_class("notch-send");
+        let mic = small_button("audio-input-microphone-symbolic", "Talk (cosmic-notch voice)");
+        mic.add_css_class("notch-mic");
         let input = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         input.append(&entry);
+        input.append(&mic);
         input.append(&send);
+
+        // Voice bar: replaces the input while talking.
+        let orb = VoiceOrb::new(40);
+        orb.set_tooltip_text(Some("Tap to stop the answer"));
+        let voice_status = gtk::Label::new(None);
+        voice_status.add_css_class("notch-voice-status");
+        voice_status.set_xalign(0.0);
+        voice_status.set_hexpand(true);
+        let voice_stop = small_button("window-close-symbolic", "End voice");
+        voice_stop.add_css_class("notch-voice-stop");
+        let voice_bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        voice_bar.append(&orb);
+        voice_bar.append(&voice_status);
+        voice_bar.append(&voice_stop);
+        voice_bar.set_visible(false);
 
         let chat = gtk::Box::new(gtk::Orientation::Vertical, 8);
         chat.append(&header);
@@ -240,6 +280,7 @@ impl GeminiView {
         chat.append(&status);
         chat.append(&chips);
         chat.append(&input);
+        chat.append(&voice_bar);
         root.add_named(&chat, Some("chat"));
         root.set_visible_child_name("loading");
 
@@ -264,6 +305,12 @@ impl GeminiView {
             send,
             status,
             model_label,
+            input_row: input,
+            voice_bar,
+            orb,
+            voice_status,
+            voice: RefCell::new(None),
+            voice_id: Cell::new(0),
             history: RefCell::new(Vec::new()),
             current: RefCell::new(None),
             request_id: Cell::new(0),
@@ -285,6 +332,28 @@ impl GeminiView {
         }
 
         // Wiring.
+        let weak = Rc::downgrade(&view);
+        mic.connect_clicked(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.toggle_voice();
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        voice_stop.connect_clicked(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.stop_voice();
+            }
+        });
+        let tap = gtk::GestureClick::new();
+        let weak = Rc::downgrade(&view);
+        tap.connect_released(move |_, _, _, _| {
+            if let Some(v) = weak.upgrade()
+                && let Some(voice) = v.voice.borrow().as_ref()
+            {
+                let _ = voice.cmd.send(live::Command::Hush);
+            }
+        });
+        view.orb.add_controller(tap);
         let weak = Rc::downgrade(&view);
         view.entry.connect_activate(move |_| {
             if let Some(v) = weak.upgrade() {
@@ -343,7 +412,9 @@ impl GeminiView {
             let saved = gemini::load_history();
             for t in &saved {
                 match t {
-                    Turn::User(s) => view.add_user_bubble(s),
+                    Turn::User(s) => {
+                        view.add_user_bubble(s);
+                    }
                     Turn::Model(s) => {
                         view.add_model_row().1.set_markup(&markdown::to_pango(s));
                     }
@@ -625,6 +696,7 @@ impl GeminiView {
 
     fn new_chat(&self) {
         self.stop();
+        self.stop_voice();
         self.history.borrow_mut().clear();
         while let Some(child) = self.thread.first_child() {
             self.thread.remove(&child);
@@ -639,6 +711,180 @@ impl GeminiView {
         self.focus();
     }
 
+    // ---- voice -----------------------------------------------------------------
+
+    /// Starts talking, or stops if already talking (`cosmic-notch voice`).
+    pub fn toggle_voice(self: &Rc<Self>) {
+        if self.voice.borrow().is_some() {
+            self.stop_voice();
+        } else {
+            self.start_voice();
+        }
+    }
+
+    pub fn voice_active(&self) -> bool {
+        self.voice.borrow().is_some()
+    }
+
+    fn start_voice(self: &Rc<Self>) {
+        let Some(key) = self.key.borrow().clone() else {
+            self.show_setup(Some("Add your API key to start talking."));
+            return;
+        };
+        if self.root.visible_child_name().as_deref() != Some("chat") {
+            self.show_chat();
+        }
+        self.stop(); // a typed answer still streaming
+        self.status.set_visible(false);
+
+        let cfg = self.cfg.borrow().clone();
+        let half_duplex = match cfg.mic_mode {
+            MicMode::Full => false,
+            MicMode::Half => true,
+            MicMode::Auto => !crate::audio::echo_safe(),
+        };
+        let setup = live::Setup {
+            model: cfg.live_model.clone(),
+            voice: cfg.voice.clone(),
+            language: "en-US".into(),
+            system: gemini::voice_prompt(&(self.context)(), &self.history.borrow()),
+            half_duplex,
+        };
+        let id = self.voice_id.get() + 1;
+        self.voice_id.set(id);
+        let (tx, rx) = async_channel::unbounded();
+        let cmd = live::start(key, setup, tx);
+        self.voice.replace(Some(Voice { cmd, half_duplex, heard: None, said: None }));
+        self.orb.set_state(Some(live::State::Connecting));
+        self.voice_status.set_label("Connecting…");
+        self.update_idle_ui();
+        (self.on_resize)();
+
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(ev) = rx.recv().await {
+                let Some(v) = weak.upgrade() else { return };
+                if v.voice_id.get() != id {
+                    return; // stopped from here; the session is closing
+                }
+                if v.on_voice_event(ev) {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Ends the voice session (stop button, shortcut, new chat).
+    pub fn stop_voice(&self) {
+        let Some(voice) = self.voice.borrow().as_ref().map(|v| v.cmd.clone()) else { return };
+        let _ = voice.send(live::Command::Stop);
+        self.voice_id.set(self.voice_id.get() + 1);
+        self.end_voice_ui();
+    }
+
+    /// Handles one session event; true once the session is over.
+    fn on_voice_event(&self, ev: live::Event) -> bool {
+        match ev {
+            live::Event::Started(levels) => self.orb.set_levels(Some(levels)),
+            live::Event::State(s) => {
+                self.orb.set_state(Some(s));
+                let half = self.voice.borrow().as_ref().is_some_and(|v| v.half_duplex);
+                self.voice_status.set_label(match s {
+                    live::State::Connecting => "Connecting…",
+                    live::State::Listening => "Listening…",
+                    live::State::Speaking if half => "Speaking · tap the orb to cut in",
+                    live::State::Speaking => "Speaking · talk to interrupt",
+                });
+            }
+            live::Event::Heard(t) => {
+                // A new question: the previous answer is complete.
+                self.close_said();
+                let mut guard = self.voice.borrow_mut();
+                let Some(voice) = guard.as_mut() else { return false };
+                let (label, text) = voice.heard.get_or_insert_with(|| (self.add_user_bubble(""), String::new()));
+                text.push_str(&t);
+                label.set_label(text.trim());
+                drop(guard);
+                (self.on_resize)();
+            }
+            live::Event::Said(t) => {
+                self.close_heard();
+                let mut guard = self.voice.borrow_mut();
+                let Some(voice) = guard.as_mut() else { return false };
+                let (_, label, text) = voice.said.get_or_insert_with(|| {
+                    let (row, label) = self.add_model_row();
+                    (row, label, String::new())
+                });
+                text.push_str(&t);
+                label.set_label(text.trim());
+                drop(guard);
+                (self.on_resize)();
+            }
+            live::Event::Interrupted | live::Event::TurnDone => {
+                self.close_heard();
+                self.close_said();
+            }
+            live::Event::Ended(err) => {
+                self.voice_id.set(self.voice_id.get() + 1);
+                self.end_voice_ui();
+                if let Some(e) = err {
+                    if e.contains("API key") {
+                        self.key.replace(None);
+                        self.show_setup(Some(&e));
+                    } else {
+                        self.show_status(&format!("Voice ended: {e}"));
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The user's spoken turn is complete: keep it in the history.
+    fn close_heard(&self) {
+        let heard = self.voice.borrow_mut().as_mut().and_then(|v| v.heard.take());
+        if let Some((label, text)) = heard {
+            let text = text.trim().to_owned();
+            if text.is_empty() {
+                self.thread.remove(&label);
+            } else {
+                self.history.borrow_mut().push(Turn::User(text));
+                self.save_if_enabled();
+            }
+        }
+    }
+
+    /// The AI's spoken answer is complete (or cut short).
+    fn close_said(&self) {
+        let said = self.voice.borrow_mut().as_mut().and_then(|v| v.said.take());
+        if let Some((row, _, text)) = said {
+            let text = text.trim().to_owned();
+            if text.is_empty() {
+                self.thread.remove(&row);
+            } else {
+                self.history.borrow_mut().push(Turn::Model(text));
+                self.save_if_enabled();
+            }
+        }
+    }
+
+    fn end_voice_ui(&self) {
+        self.close_heard();
+        self.close_said();
+        self.voice.replace(None);
+        self.orb.set_state(None);
+        self.orb.set_levels(None);
+        self.update_idle_ui();
+        (self.on_resize)();
+    }
+
+    fn save_if_enabled(&self) {
+        if self.cfg.borrow().save_history {
+            gemini::save_history(&self.history.borrow());
+        }
+    }
+
     fn show_status(&self, msg: &str) {
         self.status.set_label(msg);
         self.status.set_visible(true);
@@ -647,7 +893,13 @@ impl GeminiView {
 
     /// Send ↔ Stop, chips only on an empty chat.
     fn update_idle_ui(&self) {
-        let busy = self.current.borrow().is_some();
+        let talking = self.voice.borrow().is_some();
+        let busy = self.current.borrow().is_some() || talking;
+        self.input_row.set_visible(!talking);
+        self.voice_bar.set_visible(talking);
+        let cfg = self.cfg.borrow();
+        self.model_label.set_label(if talking { &cfg.live_model } else { &cfg.model });
+        drop(cfg);
         self.send.set_icon_name(if busy { "media-playback-stop-symbolic" } else { "go-up-symbolic" });
         self.send.set_tooltip_text(Some(if busy { "Stop" } else { "Send" }));
         let empty = self.history.borrow().is_empty();
@@ -658,7 +910,7 @@ impl GeminiView {
         }
     }
 
-    fn add_user_bubble(&self, text: &str) {
+    fn add_user_bubble(&self, text: &str) -> gtk::Label {
         self.welcome.set_visible(false);
         let l = gtk::Label::new(Some(text));
         l.add_css_class("notch-msg-user");
@@ -669,6 +921,7 @@ impl GeminiView {
         l.set_max_width_chars(46);
         l.set_halign(gtk::Align::End);
         self.thread.append(&l);
+        l
     }
 
     /// An answer row: a gradient sparkle, then the text.

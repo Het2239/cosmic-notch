@@ -824,6 +824,17 @@ impl Notch {
     }
 
     /// `cosmic-notch toggle`: open on the current tab, or close.
+    /// `cosmic-notch voice`: opens the AI tab and starts talking; a second
+    /// press ends the conversation.
+    pub fn voice(self: &Rc<Self>) {
+        if self.gemini.voice_active() {
+            self.gemini.stop_voice();
+            return;
+        }
+        self.open_gemini();
+        self.gemini.toggle_voice();
+    }
+
     pub fn toggle(self: &Rc<Self>) {
         match self.state.get() {
             State::Idle => self.expand(),

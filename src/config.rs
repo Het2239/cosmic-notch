@@ -25,6 +25,24 @@ pub struct GeminiConfig {
     pub fallback_model: String,
     /// Keep the chat between sessions (last 40 turns, on disk).
     pub save_history: bool,
+    /// Gemini Live model for voice.
+    pub live_model: String,
+    /// Prebuilt voice for spoken answers (female: Aoede, Kore, Leda, Zephyr).
+    pub voice: String,
+    pub mic_mode: MicMode,
+}
+
+/// How the mic behaves while the AI speaks.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MicMode {
+    /// `full` with headphones or an echo-cancelled mic, otherwise `half`.
+    #[default]
+    Auto,
+    /// Mic always on: talk over the AI to interrupt it.
+    Full,
+    /// Mic off while the AI speaks, so speakers can't make it hear itself.
+    Half,
 }
 
 impl Default for GeminiConfig {
@@ -33,6 +51,9 @@ impl Default for GeminiConfig {
             model: "gemini-flash-lite-latest".into(),
             fallback_model: "gemini-3.1-flash-lite".into(),
             save_history: false,
+            live_model: "gemini-4-live".into(),
+            voice: "Aoede".into(),
+            mic_mode: MicMode::Auto,
         }
     }
 }
@@ -159,6 +180,9 @@ lyrics_offset_ms = 0      # raise if lyrics show too late, lower if too early
 model = "gemini-flash-lite-latest"   # fast; "gemini-flash-latest" is smarter but often slow or busy
 fallback_model = "gemini-3.1-flash-lite"   # used when the main model is busy, slow or out of quota; "" = none
 save_history = false      # keep the chat between sessions (stored in ~/.local/share/cosmic-notch)
+live_model = "gemini-4-live"   # voice model (Gemini Live API)
+voice = "Aoede"           # female: Aoede, Kore, Leda, Zephyr; male: Puck, Charon, Fenrir, Orus
+mic_mode = "auto"         # auto | full (talk over it to interrupt) | half (mic off while it speaks)
 
 # More settings ([google]) arrive in a later phase. The API key is never
 # stored here: the notch asks for it and keeps it in the system keyring.

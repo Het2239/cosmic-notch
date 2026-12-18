@@ -1,5 +1,6 @@
-//! Gemini assistant (plan.md 4.4–4.6). Phase 3: text chat.
+//! Gemini assistant (plan.md 4.4–4.6): text chat and voice.
 
+pub mod live;
 pub mod text;
 
 use std::path::PathBuf;
@@ -33,6 +34,30 @@ pub fn system_prompt(ctx: &Context) -> String {
         "\nYou can't control music, the calendar or mail yet; if asked, say that this \
          arrives in a later update.",
     );
+    s
+}
+
+/// System prompt for voice: the same context, spoken style, and the end of
+/// the typed chat so a conversation can move from typing to talking.
+pub fn voice_prompt(ctx: &Context, history: &[Turn]) -> String {
+    let mut s = system_prompt(ctx);
+    s.push_str(
+        "\n\nYou're talking out loud now. Answer in short, natural spoken sentences. \
+         No Markdown, no lists, no code blocks, no URLs read out. If something needs \
+         a long answer, give the gist and offer to say more.",
+    );
+    let recent: Vec<&Turn> = history.iter().rev().take(6).collect();
+    if !recent.is_empty() {
+        s.push_str("\n\nThe conversation so far (typed or spoken), oldest first:");
+        for t in recent.into_iter().rev() {
+            let (who, text) = match t {
+                Turn::User(x) => ("User", x),
+                Turn::Model(x) => ("You", x),
+            };
+            let short: String = text.chars().take(400).collect();
+            s.push_str(&format!("\n{who}: {short}"));
+        }
+    }
     s
 }
 
