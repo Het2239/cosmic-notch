@@ -1,0 +1,3 @@
+# Dev setup: gtk4-layer-shell is built from source into ~/.local (see plan.md 7.1).
+[env]
+PKG_CONFIG_PATH = { value = "/home/het/.local/lib/x86_64-linux-gnu/pkgconfig", relative = false }

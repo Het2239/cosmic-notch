@@ -1,0 +1,10 @@
+[package]
+name = "cosmic-notch"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gtk = { version = "0.11", package = "gtk4", features = ["v4_14"] }
+gtk4-layer-shell = "0.9"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "0.8"

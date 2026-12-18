@@ -1,0 +1,415 @@
+# Cosmic Notch: Gemini-powered notch for Pop!_OS COSMIC
+
+Build plan, as of 18 Dec 2026
+
+A notch in the style of the Mac "Dynamic Island" that sits at the top centre of the screen on Pop!_OS COSMIC. It shows whatever media is playing (YouTube Music in the browser, or any other player), Google Calendar and Gmail. It also has an Android-style Gemini assistant that you type to or talk to **inside the notch**, and it answers there in text and out loud. No browser windows are involved.
+
+---
+
+## 1. Goals and non-goals
+
+**Goals**
+- A native notch that runs on top of COSMIC's Wayland session and expands smoothly on hover or click.
+- Media from any MPRIS player (YouTube Music in the browser first, but also Spotify, VLC, mpv, Firefox/Chrome video and so on): title, album art, playback controls, seek bar, and synced lyrics when it's a song.
+- Gemini assistant inside the notch:
+  - type or talk to it
+  - streaming text replies, spoken aloud in a natural voice
+  - you can interrupt it mid-sentence, like Gemini Live on Android
+  - it can act: play, pause and skip music, read your calendar, summarise mail
+- Google Calendar: your next event with a countdown, and today's agenda.
+- Gmail: unread count, the latest few senders and subjects, and a click to open them.
+- Light on resources: under 100 MB RAM and about 0% CPU when idle. GTK4 with its GPU renderer plus tokio and TLS usually lands around 60–100 MB, so 50 MB isn't realistic.
+- Do as much as possible on the RTX GPU, so less is left for the CPU and system RAM (see 3.2).
+- Both notch styles, **hanging** (MacBook) and **floating** (Dynamic Island), can be switched in settings.
+- English only for now, for text and voice.
+- Follows COSMIC's light and dark theme and accent colour.
+
+**Non-goals (for now)**
+- Copying Aya Notch's code or assets. We studied its design statically (see `docs/aya-notch-study.md`) and took ideas only.
+- Scraping gemini.google.com with cookies. It's against Google's terms, puts your account at risk and breaks often.
+- Windows or macOS support.
+- Being published as a public app. It's for personal use, so Google's app verification isn't needed.
+
+---
+
+## 2. User experience
+
+### 2.1 Notch states
+
+| State | Size (approx.) | Shows | How you get there |
+|---|---|---|---|
+| **Idle** | 200 × 32 px pill | Nothing, or a tiny dot when something is active | Default |
+| **Compact** | 320 × 36 px | Album art, a moving waveform, and the next meeting time on the right | Music playing or a meeting within 15 min |
+| **Expanded** | 640 × 220 px | Tabs: Music · Calendar · Mail · Gemini | Hover for 150 ms, or click |
+| **Gemini** | 640 × up to 420 px | Chat thread, text box, mic button, voice orb | Click the Gemini icon, or the global shortcut |
+| **Peek** | `slim`: one-line pill as wide as its text; `card`: 400 × 64 px with a big icon. Shown for 4 s | A short alert: new mail, meeting starting, track change | An event happens |
+
+- Animations use springs (overshoot, then settle), about 350 ms, so it feels like iOS or Android.
+- Moving the mouse away collapses it after 400 ms. Expanded and Gemini take keyboard focus (`OnDemand`), so Esc closes them. Gemini also closes when it loses focus, for example when you click outside.
+- Fullscreen apps and games: the notch hides automatically. When a window is **maximised** (not fullscreen), the notch shrinks to a **thin line** at the top edge, and hovering over it brings it back (phase 7, see 4.1).
+- **Idle slots:** the left and right of the idle pill can each show `clock`, `date`, `cpu`, `ram` or nothing. A music or timer indicator takes the right slot when active, unless you've filled it.
+- **Open trigger:** hover or click (`open_on`). With `remember_tab` on, it reopens on the last tab you used.
+- **Look:** `color` = black, `accent-soft` (black with a dim accent glow) or `accent-full` (accent gradient), plus an optional film-grain texture. `fast_animations` shortens transitions, and so does COSMIC's reduced-motion setting.
+- **Styles** (setting `notch.style`):
+  - `hanging`: flush with the top edge, square top corners, rounded bottom corners. It covers the centre of the COSMIC top panel, so the idle pill shows the **clock** in place of the panel's clock applet. The README explains how to remove the applet from the panel's centre.
+  - `floating`: a fully rounded pill placed **below** the panel. It uses exclusive zone 0, so COSMIC places it under the panel by itself (confirmed in phase 0: panel 32 px + 6 px gap → y = 38).
+  - Switching style animates live; no restart is needed.
+
+### 2.2 Gemini overlay (Android-style)
+- A glowing animated gradient border (Gemini's blue, purple and pink) while it's listening or thinking.
+- **Typing:** a text box at the bottom; replies stream in word by word.
+- **Voice:** tap the mic, or press the voice shortcut. A second press stops listening, and so does the end of your speech. (COSMIC shortcuts fire on key press only, never on release, so hold-to-talk isn't possible.)
+  - A voice "orb" or waveform reacts to your voice, then to Gemini's.
+  - Gemini replies out loud, and the text appears as captions at the same time.
+  - Talking over Gemini stops it, and it listens again (barge-in).
+- Action chips appear when Gemini does something, e.g. "▶ Playing Lo-fi beats" or "📅 3 events today".
+- **Quick actions** on the clipboard text: *Summarise*, *Polish*, *Explain*. One click, and the answer streams into the notch.
+- The conversation is kept for the session. Optionally, the last N turns are saved locally.
+
+### 2.3 Media tab
+- Large album art, title, artist, a seek bar, and buttons for previous, play/pause and next. A button is hidden if the player says it can't do that action (`CanGoNext`, `CanSeek` and so on).
+- Synced lyrics scroll with the current line highlighted. They show only when lrclib finds a match, so videos and podcasts simply have none.
+- Works with any MPRIS player. YT Music in the browser is the main target. Browsers report MPRIS by default: Chrome/Chromium always, and Firefox through `media.hardwaremediakeys.enabled`, which is on by default.
+- With several players open, a player that's playing wins, then the most recent one. You can step through players with a small switcher.
+- No "like" button: MPRIS has no such action, and in the browser we can't reach YT Music's own controls.
+
+### 2.4 Calendar tab
+- Today's agenda as a vertical timeline, with the current time marked.
+- A "Join" button when an event has a Meet link.
+- A peek alert 5 minutes before each meeting.
+
+### 2.5 Mail tab
+- Unread count and the 5 latest unread messages (sender, subject, time).
+- Click one to open it in Gmail in your browser. This is the one action that does open a browser, and only on purpose.
+- A "Summarise my inbox" button that sends the messages to Gemini.
+
+---
+
+## 3. Architecture
+
+```
+┌──────────────────────────── cosmic-notch (one Rust process) ────────────────────────────┐
+│                                                                                          │
+│  UI layer (GTK4 + gtk4-layer-shell)                                                      │
+│   ├─ NotchWindow (layer surface, top-centre, overlay layer)                              │
+│   ├─ Views: Idle · Compact · Expanded{Music,Calendar,Mail} · Gemini · Peek               │
+│   └─ Theme: reads COSMIC theme → CSS variables                                           │
+│                    ▲  state updates (channels)            │ user actions                 │
+│                    │                                      ▼                              │
+│  Core (tokio async runtime) ── AppState store (single source of truth)                   │
+│   ├─ media::     MPRIS watcher via zbus  ──► D-Bus session bus ◄── any player / browser │
+│   ├─ lyrics::    lrclib.net client + cache                                               │
+│   ├─ gemini::text   Gemini API (streaming generateContent, function calling)            │
+│   ├─ gemini::live   Gemini Live API (WebSocket, audio in/out, barge-in, tools)           │
+│   ├─ audio::     PipeWire mic capture (16 kHz) + playback (24 kHz)                       │
+│   ├─ google::auth   OAuth 2.0 desktop flow (loopback + PKCE), tokens in keyring          │
+│   ├─ google::calendar  Calendar API v3 polling                                           │
+│   ├─ google::gmail     Gmail API v1 polling                                              │
+│   ├─ tools::     the functions Gemini can call (music, calendar, gmail, system)          │
+│   ├─ ipc::       D-Bus service org.cosmicnotch.Control (toggle, gemini, show)            │
+│   └─ wl_watch::  2nd Wayland connection: cosmic-toplevel-info (fullscreen detection)     │
+│                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+        ▲
+        │ `cosmic-notch toggle-gemini` (small CLI) ← COSMIC custom keyboard shortcut
+```
+
+### 3.1 Tech stack
+
+| Area | Choice | Why |
+|---|---|---|
+| Language | **Rust** (stable) | Same language as COSMIC; fast, low memory |
+| UI toolkit | **GTK4** (`gtk4` crate) + CSS | Mature; good animation and CSS theming |
+| Overlay | **gtk4-layer-shell** | Wayland layer-shell, the protocol COSMIC uses for panels and notifications |
+| Async | **tokio** | Network, WebSockets and timers |
+| D-Bus | **zbus** | MPRIS, our own control service, notifications |
+| HTTP | **reqwest** (rustls) | Gemini REST, Google APIs, lrclib |
+| WebSocket | **tokio-tungstenite** | Gemini Live API |
+| Audio | **cpal** (or the **pipewire** crate as a fallback) | Mic capture and playback; cpal reaches PipeWire through its ALSA layer and is much simpler |
+| OAuth | **oauth2** crate | Google sign-in with PKCE and a loopback redirect |
+| Secrets | **keyring** crate (Secret Service) | API key and refresh token stored in GNOME Keyring or KWallet, never in plain text |
+| Config | **serde** + TOML in `~/.config/cosmic-notch/config.toml` | Easy to edit |
+| Images | **image** crate + GdkTexture | Album art |
+| Logging | **tracing** | Debugging |
+
+### 3.2 GPU use (RTX 3050 Ti)
+
+This laptop runs in `system76-power` **nvidia** graphics mode, so the COSMIC compositor and every GTK4 app already draw on the RTX. What we can and can't do:
+
+- **Moves to the GPU:** all drawing. Pop!_OS 24.04 ships GTK 4.14, where the default renderer is `ngl` (OpenGL), and that already runs on the RTX. Vulkan (`GSK_RENDERER=vulkan`) is experimental in 4.14; we'll measure both in phase 1 and keep the faster one. It handles the pill shape, spring animations, blur, the Gemini gradient glow and the voice orb. Album art and glyph caches are kept as GPU textures (`GdkTexture`). We drop the CPU copy of each image as soon as it's uploaded.
+- **Stays on the CPU:** the program's own memory (state, network buffers, JSON, tokio), the GTK object tree, and decoding audio and images. A process's heap can't live in VRAM. Gemini itself runs on Google's servers, so there's no model on the GPU.
+- **Optional later:** an offline wake word or local speech-to-text (for example whisper.cpp with CUDA) would use the GPU properly. That's tied to the wake-word stretch goal.
+- If you ever switch to `hybrid` mode, rendering moves to the Intel GPU. Forcing the notch onto the RTX there would keep the dGPU awake and cost battery, so we won't.
+
+> Why not libcosmic? It's COSMIC's native toolkit, but its layer-shell and fine-grained animation support is less mature for a custom shape like this. GTK4 + layer-shell is the proven route (projects like Dynisland use it). We copy COSMIC's colours so it still looks native. This can be revisited later.
+
+---
+
+## 4. Module specs
+
+### 4.1 Notch window (`ui::notch`)
+- Layer: `Overlay`. Anchor: `Top` only, so it sits horizontally centred. Exclusive zone: `0`, so it doesn't push windows down.
+- Position comes from `notch.style`. `hanging`: exclusive zone -1 (ignores the panel), margin 0, over the panel's centre. `floating`: exclusive zone 0 (the compositor keeps it clear of the panel), margin = `floating_gap`.
+- **One fixed-size transparent surface** at the largest size (about 660 × 440 px). The pill is drawn inside it and animated; the surface itself never resizes. Resizing a layer surface every frame needs a compositor round trip each time and causes jank, so we avoid it.
+- **Input region:** only the visible pill shape receives clicks, so clicks around it reach the windows underneath. The region is updated on every animation frame (cheap: one rectangle).
+- **Keyboard:** `KeyboardMode::None` when Idle or Compact; `OnDemand` when Expanded or in Gemini, so Esc and typing work.
+- Width, height and corner radius are animated with a spring function, driven by the GTK frame clock (it follows the monitor's refresh rate).
+- **Multi-monitor:** Wayland has no "primary" monitor. The config names a connector (for example `eDP-1`); if it's missing, the notch uses the monitor where the pointer is.
+- **Fullscreen hide:** layer-shell apps aren't told when a window goes fullscreen. `wl_watch` opens a second Wayland connection, binds COSMIC's `zcosmic_toplevel_info_v1`, and hides the notch while a fullscreen window is active on its monitor.
+
+### 4.2 Media (`media`)
+- Watch the D-Bus session bus for names matching `org.mpris.MediaPlayer2.*`.
+- Pick the active player: one that's playing wins, then the most recently changed one. Browser players are named `org.mpris.MediaPlayer2.chromium.instance…` or `firefox.instance…`.
+- Read `Metadata` (title, artist, album, artUrl, length), `PlaybackStatus` and the `Can*` flags. Listen for `PropertiesChanged`.
+- `Position` never sends change events. Read it once, run a local clock from there, and resync on the `Seeked` signal and on play/pause.
+- Commands: `PlayPause`, `Next`, `Previous`, `SetPosition`. Volume goes through `wpctl`, since browsers ignore the MPRIS `Volume` property.
+- Album art: load `artUrl` (http, or file such as Chrome's `/tmp/.org.chromium.Chromium.*`), cache it in `~/.cache/cosmic-notch/art/`, and extract the dominant colour to tint the expanded view. Some players send no art; show a generic icon then.
+- Waveform in compact mode: a simple animated bar pattern while playing. Real audio levels from PipeWire are a stretch goal.
+
+### 4.3 Lyrics (`lyrics`)
+- `GET https://lrclib.net/api/get?track_name=…&artist_name=…&album_name=…&duration=…`
+- Parse `syncedLyrics` (LRC format, `[mm:ss.xx] line`). Fall back to `plainLyrics`.
+- Cache by `artist|title` on disk.
+- Highlight the current line from the MPRIS position, interpolated locally between updates, plus a user offset (`lyrics_offset_ms`) for late or early lyrics.
+- The settings say plainly that title, artist and length are sent to lrclib.net when lyrics are on.
+
+### 4.4 Gemini text chat (`gemini::text`)
+- REST `streamGenerateContent` (server-sent events) with your API key from the keyring.
+- A system prompt describes the assistant's role and the available tools, plus the current context: song playing, current time and next event.
+- The **function calling** loop:
+  1. The model returns a `functionCall`.
+  2. Run the tool.
+  3. Send back a `functionResponse`.
+  4. The model continues its answer.
+- Render markdown-lite: bold, lists and code in a monospace block.
+- The model name is configurable. The default is Google's alias `gemini-flash-latest`, which always points at the current Flash model, so renames don't break us (an idea from Aya Notch). `gemini-flash-lite-latest` is the cheaper fallback when limits are hit.
+
+### 4.5 Gemini voice (`gemini::live` + `audio`)
+- Connect to the **Gemini Live API** over WebSocket, using a native-audio Live model (check AI Studio for the current name). Language is fixed to English (`en-US`) in the speech config.
+- Live sessions have time limits (about 10–15 min per connection). Use session resumption and the server's `goAway` warning to reconnect without losing the conversation.
+- The setup message carries:
+  - the model
+  - system instructions
+  - tools (the same function declarations as text chat)
+  - voice name
+  - audio output on, with output transcription so captions can show
+- **Mic:** capture via cpal, 16 kHz mono 16-bit PCM, sent in roughly 20–40 ms chunks as realtime input.
+- **Speaker:** the reply arrives as 24 kHz 16-bit PCM chunks. Play them through a small jitter buffer.
+- **Barge-in:** the server's voice-activity detection notices you speaking and sends an `interrupted` signal. Stop playback immediately and flush the buffer.
+- **Echo:** without headphones, Gemini can hear itself. Recommend enabling PipeWire's echo-cancel module. As a fallback, a manual mode turns the mic off while Gemini speaks, and you tap to talk again.
+- Tool calls work the same as in text chat, via `toolCall` and `toolResponse` messages.
+- Close the session after 60 s of silence to save quota.
+
+### 4.6 Tools Gemini can call (`tools`)
+
+| Function | What it does | Needs |
+|---|---|---|
+| `media_control(action)` | play, pause, next, previous, seek | MPRIS |
+| `media_now_playing()` | Current track and player info | MPRIS |
+| `music_search(query)` | Opens `music.youtube.com/search?q=…` in the browser. You press play yourself, since a browser tab can't be told to | xdg-open |
+| `set_volume(percent)` | System volume | PipeWire / `wpctl` |
+| `calendar_list(range)` | Events today, tomorrow or this week | Calendar API |
+| `calendar_create(title, start, end)` | Adds an event, after you confirm in the notch | Calendar API, write scope |
+| `gmail_unread(limit)` | Latest unread messages | Gmail API |
+| `gmail_read(id)` | Full text of one message, for summarising | Gmail API |
+| `open_url(url)` | Opens a link in your browser | xdg-open |
+| `timer_start(minutes, label)` | Countdown shown in the notch | Local |
+
+Rule: anything that **creates, sends or deletes** shows a confirm chip in the notch first. Gemini never sends email in v1.
+
+### 4.7 Google sign-in (`google::auth`)
+- Desktop OAuth flow:
+  1. Open the Google consent page in your browser, once only.
+  2. Google redirects to `http://127.0.0.1:<random port>/callback` with a PKCE code.
+  3. Exchange the code for tokens.
+- Scopes:
+  - `calendar.readonly` (add `calendar.events` when creating events)
+  - `gmail.readonly`
+- The refresh token goes into the keyring, and access tokens refresh automatically.
+- Account: a **personal Gmail**. In Testing mode, refresh tokens expire after 7 days, which would mean signing in again every week. So the plan is:
+  1. Set the consent screen to **In production** without verification. On first sign-in Google shows an "unverified app" warning; click *Advanced → Go to cosmic-notch*. Unverified apps are limited to 100 users, which doesn't matter for one person. The 7-day limit applies only to Testing mode, so the token should last; we confirm this in phase 6.
+  2. If Google refuses that for the restricted `gmail.readonly` scope, fall back to Testing mode with a test user, plus the "Sign in again" chip.
+- Either way, the notch detects an `invalid_grant` error and shows a "Sign in again" chip.
+
+### 4.8 Calendar (`google::calendar`)
+- Poll `events.list` on the primary calendar every 5 min, from now to the end of tomorrow, with `singleEvents=true` and `orderBy=startTime`.
+- Compute the "next event" and its countdown locally every 30 s.
+- Show a peek 5 min before an event starts. Read the Meet link from `hangoutLink` or `conferenceData`.
+
+### 4.9 Gmail (`google::gmail`)
+- Poll `users.messages.list?q=is:unread in:inbox&maxResults=5` every 2 min, then `messages.get` with `format=metadata` for From, Subject and Date.
+- Use `historyId` to check cheaply for changes. Show a peek on new unread mail, which you can mute.
+
+### 4.10 Theme (`ui::theme`)
+- Read COSMIC's theme settings (dark/light mode and accent colour) from its config files and watch them for changes (inotify). Mode is in `com.system76.CosmicTheme.Mode/v1/is_dark`; colours are RON files in `com.system76.CosmicTheme.{Dark,Light}/v1/`. We parse them with the `ron` crate rather than pull in libcosmic.
+- Map them to GTK CSS variables:
+  - the pill is always near-black, for the notch look
+  - accent colour is used for highlights
+  - text uses COSMIC's foreground colour
+
+### 4.11 Control service and shortcut (`ipc`)
+- Wayland doesn't let apps grab global hotkeys themselves. Instead, the notch exposes a D-Bus service, and a tiny CLI calls it:
+  - `cosmic-notch toggle` · `cosmic-notch gemini` · `cosmic-notch gemini --voice`
+- In **COSMIC Settings → Keyboard → Custom shortcuts**, bind:
+  - `Super+G` → `cosmic-notch gemini`
+  - `Super+Shift+G` → `cosmic-notch gemini --voice` (press to start; press again to stop)
+
+---
+
+## 5. Roadmap
+
+Each phase ends with something that works on your machine.
+
+| Phase | What gets built | Done when |
+|---|---|---|
+| **0. Spike** (½ day) | Minimal GTK4 + layer-shell window on COSMIC | A black pill appears top-centre, stays above windows, and clicks pass through around it |
+| **1. Notch shell** (2–3 days) | Fixed surface with the pill drawn inside, states, spring animations, hover and click, input region, hanging and floating styles, theme, config file | Hover expands smoothly to an empty tab view; Esc collapses it; no flicker; switching style in the config animates live |
+| **2. Media** (2–3 days) | MPRIS watcher, player switching, compact and expanded media views, album art, seek, lyrics | YT Music in the browser shows art, lyrics follow the song, buttons work; a YouTube video or VLC also shows up |
+| **3. Gemini text** (2–3 days) | API key setup, chat view, streaming, markdown-lite, history | Typing a question gets a streamed answer inside the notch |
+| **4. Gemini voice** (4–5 days) | cpal audio, Live API WebSocket, session resumption, voice orb, captions, barge-in, manual-mic fallback | You speak, Gemini answers out loud within about 1 s; talking over it interrupts it |
+| **5. Tools (media)** (1–2 days) | Function calling in both text and voice; confirm chips | "Skip this song" and "pause" work by voice and text |
+| **6. Google** (3–4 days) | OAuth, keyring, Calendar and Mail tabs, peeks, calendar and Gmail tools | Next meeting shows with a countdown; "any important mail?" gets a spoken summary |
+| **7. Polish and ship** (2–3 days) | Settings panel (style, monitor and so on), fullscreen hide via `wl_watch`, autostart, `.deb` package, error states, limit handling, docs | Installs with `sudo apt install ./cosmic-notch.deb` and starts at login |
+
+Rough total: **3–4 weeks** of evenings for one person. With me writing the code, mostly testing time on your side.
+
+---
+
+## 6. Project layout
+
+```
+cosmic-notch/
+├─ Cargo.toml
+├─ README.md
+├─ assets/
+│  ├─ style.css              # notch look, animations, gradient glow
+│  └─ icons/
+├─ src/
+│  ├─ main.rs                # starts tokio + GTK, wires channels
+│  ├─ cli.rs                 # `cosmic-notch toggle|gemini` → D-Bus
+│  ├─ config.rs              # TOML load/save
+│  ├─ state.rs               # AppState + events
+│  ├─ ui/
+│  │  ├─ notch.rs            # layer-shell window, sizing, input region
+│  │  ├─ anim.rs             # spring animation helper
+│  │  ├─ theme.rs            # COSMIC theme → CSS
+│  │  └─ views/{idle,compact,music,calendar,mail,gemini,peek}.rs
+│  ├─ media/{mpris.rs,art.rs,clock.rs}
+│  ├─ lyrics.rs
+│  ├─ gemini/{text.rs,live.rs,tools.rs,prompt.rs}
+│  ├─ audio/{capture.rs,playback.rs}
+│  ├─ google/{auth.rs,calendar.rs,gmail.rs}
+│  ├─ ipc.rs
+│  └─ wl_watch.rs            # cosmic-toplevel-info → fullscreen state
+└─ packaging/
+   ├─ cosmic-notch.desktop    # autostart entry
+   └─ debian/
+```
+
+### 6.1 Config file (`~/.config/cosmic-notch/config.toml`)
+
+```toml
+[notch]
+monitor = "eDP-1"          # connector name; empty = monitor under the pointer
+style = "hanging"          # "hanging" (over the panel, shows the clock) or "floating" (below the panel)
+floating_gap = 6           # px between the panel and the floating pill
+idle_height = 36           # 28–48
+compact_narrow = false
+idle_left = "clock"        # clock | date | cpu | ram | empty
+idle_right = "empty"       # music/timer indicators show here when empty
+open_on = "hover"          # or "click"
+hover_delay_ms = 150
+remember_tab = true
+fast_animations = false
+color = "black"            # black | accent-soft | accent-full
+grain = false
+peek_style = "slim"        # or "card"
+hide_in_fullscreen = true
+thin_when_maximized = true
+
+[media]
+preferred_player = ""      # optional, e.g. "chromium" or "firefox"; empty = whatever is playing
+lyrics = true
+lyrics_offset_ms = 0
+
+[gemini]
+model = "gemini-flash-latest"
+fallback_model = "gemini-flash-lite-latest"
+live_model = "<live native-audio model name from AI Studio>"
+voice = "<voice name>"
+language = "en-US"         # English only for now
+manual_mic = false         # mic turns off while Gemini speaks (no echo-cancel)
+save_history = false
+
+[google]
+calendar_poll_min = 5
+gmail_poll_min = 2
+mail_peeks = true
+```
+
+API keys and tokens are **not** in this file. They live in the system keyring.
+
+---
+
+## 7. Setup on your side
+
+### 7.1 Pop!_OS packages
+```bash
+sudo apt install build-essential pkg-config libgtk-4-dev libgtk4-layer-shell-dev \
+                 libpipewire-0.3-dev libclang-dev libssl-dev
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+(`libgtk4-layer-shell-dev` isn't in the Pop!_OS 24.04 repos (checked 18 Dec 2026), so we build gtk4-layer-shell from source with meson into `~/.local`, with introspection and Vala off, so no extra packages are needed. `libclang-dev` and `libpipewire-0.3-dev` are only needed if we switch from cpal to the pipewire crate.)
+
+### 7.2 Gemini API key
+1. Go to **aistudio.google.com** → *Get API key* → create a key.
+2. On first launch the notch asks for the key and saves it to the keyring.
+3. Check your free-tier limits on the same page.
+
+### 7.3 Google Calendar and Gmail (phase 6)
+1. Go to **console.cloud.google.com**, create a project and name it "cosmic-notch".
+2. Enable **Google Calendar API** and **Gmail API**.
+3. Set up the OAuth consent screen: External, Testing, with your Gmail added as a test user.
+4. Create credentials: OAuth client ID → **Desktop app**, then download the JSON.
+5. Run `cosmic-notch google-login --client ./client_secret.json`. A browser opens once; approve it and you're done.
+
+### 7.4 Media
+Play YouTube Music (or anything else) in Chrome, Chromium or Firefox, or in any MPRIS player. Nothing else is needed.
+
+### 7.4b Panel clock (hanging style only)
+The hanging notch covers the panel's centre clock and shows the time itself. To avoid two clocks, remove "Date, time and calendar" from the panel's centre in COSMIC Settings → Desktop → Panel → Configure applets.
+
+### 7.5 Optional: echo cancellation for voice without headphones
+Enable PipeWire's `echo-cancel` module and select the echo-cancelled mic as default. The README will include a ready-made config snippet.
+
+---
+
+## 8. Risks and how we handle them
+
+| Risk | Impact | Plan |
+|---|---|---|
+| COSMIC layer-shell quirks (input region, overlay above fullscreen) | Notch blocks clicks or hides wrongly | Phase 0 spike checks this first; fallback is a smaller always-on input area |
+| Gemini free-tier limits | Replies stop for a while | Show "limit reached, retry in X" in the notch; configurable cheaper model; close voice sessions when idle |
+| Live API model or protocol changes | Voice breaks after an update | Model name in config; keep the protocol code in one file; text chat still works |
+| Echo during voice replies | Gemini interrupts itself | Echo-cancel module, headphones, or push-to-talk |
+| Google 7-day token expiry in Testing mode | Calendar and Mail stop | Detect the error and show a "Sign in again" chip |
+| Browser not reporting MPRIS (Firefox setting off) | No media info | Check `media.hardwaremediakeys.enabled` in Firefox, or use Chrome/Chromium |
+| Google refuses "In production" unverified for the restricted Gmail scope | Weekly sign-in | Fall back to Testing mode with the "Sign in again" chip |
+| No global hotkeys on Wayland | Shortcut doesn't work | Bind the CLI command through COSMIC's custom shortcuts |
+| Privacy (mic, mail content sent to Gemini) | Data leaves the PC | Mic only active when you tap or hold; mail is only sent to Gemini when you ask; no telemetry |
+
+---
+
+## 9. Decisions (18 Dec 2026)
+
+- Notch look: **both**, switchable in settings (`hanging` over the panel showing the clock, or `floating` below the panel). Default: `hanging`.
+- Google account: **personal Gmail**.
+- Media: **YT Music in the browser, and any other MPRIS player**. No like button.
+- Language: **English only** for now.
+- GPU: draw everything on the RTX via GTK4's renderer (3.2).
+- Aya Notch was studied for ideas (18 Dec 2026, `docs/aya-notch-study.md`). Taken: thin notch, idle slots, hover/click trigger, last tab, slim/card peeks, accent glow, lyrics offset, Gemini quick actions, `-latest` model aliases. Later: rotating glances, volume peek, file shelf, lyrics styles.
+
+## 10. Open questions
+
+- Should the Gemini chat history be saved between sessions, or cleared each time? (Default for now: cleared.)
+- Wake word ("Hey Gemini") without pressing anything? It's possible later with an offline wake-word engine, which could run on the RTX, but it means the mic is always listening locally. Stretch goal.
