@@ -1,5 +1,6 @@
 //! The notch window and its behaviour: states, spring animation, hover and
-//! click, Esc, input region, styles, live config and theme reload.
+//! click, Esc, input region, styles, live config and theme reload, and the
+//! link to the media watcher.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -14,7 +15,11 @@ use super::shape::{Fill, Geom, NotchShape};
 use super::theme::{self, Theme};
 use super::views::expanded::{self, ExpandedView};
 use super::views::idle::IdleView;
+use super::views::media::MediaView;
 use crate::config::{self, Config, NotchColor, OpenOn, Style};
+use crate::lyrics::Lyrics;
+use crate::media::mpris::{self, Event};
+use crate::media::{Command, MediaState, Status};
 
 /// The surface never resizes; the pill animates inside it (plan.md 4.1).
 const SURFACE_W: i32 = 660;
@@ -22,9 +27,16 @@ const SURFACE_H: i32 = 440;
 
 const COLLAPSE_DELAY_MS: u64 = 400;
 const SHOULDER: f32 = 10.0;
+/// Fallback open height before the content has been measured.
+const EXPANDED_MIN_H: f32 = 120.0;
 const EXPANDED_RADIUS: f32 = 28.0;
 /// Spring speed-up for `fast_animations`.
 const FAST: f32 = 2.0;
+/// How often the open Music tab updates its seek bar and lyrics.
+const MEDIA_TICK_MS: u64 = 250;
+
+/// Album art for a URL, as a GPU texture, and its tint.
+type ArtState = (String, Option<gdk::Texture>, Option<gdk::RGBA>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -76,7 +88,10 @@ pub struct Notch {
     shape: NotchShape,
     idle: RefCell<IdleView>,
     expanded: ExpandedView,
+    media: MediaView,
     css: gtk::CssProvider,
+    /// Colours taken from the album art (seek bar, play button).
+    tint_css: gtk::CssProvider,
 
     cfg: RefCell<Config>,
     theme: RefCell<Theme>,
@@ -88,11 +103,20 @@ pub struct Notch {
     placed_monitor: RefCell<Option<String>>,
 
     springs: RefCell<Springs>,
+    /// Height of the open notch: its content's natural height.
+    expanded_h: Cell<f32>,
     ticking: Cell<bool>,
     open_timer: RefCell<Option<glib::SourceId>>,
     close_timer: RefCell<Option<glib::SourceId>>,
     reload_timer: RefCell<Option<glib::SourceId>>,
     watchers: RefCell<Vec<gio::FileMonitor>>,
+
+    media_cmd: tokio::sync::mpsc::UnboundedSender<Command>,
+    media_state: RefCell<MediaState>,
+    art: RefCell<Option<ArtState>>,
+    /// Lyrics for this song key.
+    lyrics: RefCell<Option<(String, Option<Lyrics>)>>,
+    media_timer: RefCell<Option<glib::SourceId>>,
 }
 
 impl Notch {
@@ -113,18 +137,20 @@ impl Notch {
         window.set_anchor(Edge::Top, true);
         window.set_keyboard_mode(KeyboardMode::None);
 
+        let (media_rx, media_cmd) = mpris::start(cfg.media.preferred_player.clone(), cfg.media.lyrics);
+        let media = MediaView::new(media_cmd.clone());
+
         let idle = IdleView::new();
-        let expanded = ExpandedView::new();
+        let expanded = ExpandedView::new(&media.root);
         expanded.root.set_can_target(false);
         let shape = NotchShape::new(&idle.root, &expanded.root);
         window.set_child(Some(&shape));
 
+        let display = gdk::Display::default().expect("no display");
         let css = gtk::CssProvider::new();
-        gtk::style_context_add_provider_for_display(
-            &gdk::Display::default().expect("no display"),
-            &css,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        let tint_css = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(&display, &tint_css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
 
         let fast = cfg.notch.fast_animations;
         let n = Rc::new(Self {
@@ -132,7 +158,9 @@ impl Notch {
             shape,
             idle: RefCell::new(idle),
             expanded,
+            media,
             css,
+            tint_css,
             cfg: RefCell::new(Config::default()),
             theme: RefCell::new(theme::load()),
             state: Cell::new(State::Idle),
@@ -140,11 +168,17 @@ impl Notch {
             pending_style: Cell::new(None),
             placed_monitor: RefCell::new(None),
             springs: RefCell::new(Springs::new(fast)),
+            expanded_h: Cell::new(EXPANDED_MIN_H),
             ticking: Cell::new(false),
             open_timer: RefCell::new(None),
             close_timer: RefCell::new(None),
             reload_timer: RefCell::new(None),
             watchers: RefCell::new(Vec::new()),
+            media_cmd,
+            media_state: RefCell::new(MediaState::default()),
+            art: RefCell::new(None),
+            lyrics: RefCell::new(None),
+            media_timer: RefCell::new(None),
         });
 
         let t = n.theme.borrow().clone(); // release the borrow before apply_theme replaces it
@@ -153,6 +187,20 @@ impl Notch {
         n.connect_input();
         n.watch_files();
         n.start_clock();
+
+        let weak = Rc::downgrade(&n);
+        n.expanded.connect_tab_changed(move || {
+            if let Some(n) = weak.upgrade() {
+                n.update_fill();
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(ev) = media_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.on_media(ev);
+            }
+        });
 
         let weak = Rc::downgrade(&n);
         n.window.connect_map(move |win| {
@@ -195,6 +243,17 @@ impl Notch {
             idle.refresh(self.theme.borrow().military_time);
         }
 
+        if old.media.preferred_player != new.media.preferred_player {
+            let _ = self.media_cmd.send(Command::SetPreferred(new.media.preferred_player.clone()));
+        }
+        if old.media.lyrics != new.media.lyrics {
+            let _ = self.media_cmd.send(Command::SetLyrics(new.media.lyrics));
+            if !new.media.lyrics {
+                self.lyrics.replace(None);
+                self.media.set_lyrics(None); // retarget at the end resizes
+            }
+        }
+
         if *self.placed_monitor.borrow() != Some(c.monitor.clone()) {
             self.place_on_monitor(&c.monitor);
         }
@@ -229,12 +288,115 @@ impl Notch {
 
     fn update_fill(&self) {
         let accent = self.theme.borrow().accent;
-        let fill = match self.cfg.borrow().notch.color {
-            NotchColor::Black => Fill::Black,
-            NotchColor::AccentSoft => Fill::AccentSoft(accent),
-            NotchColor::AccentFull => Fill::AccentFull(accent),
+        let color = self.cfg.borrow().notch.color;
+        // The open Music tab glows in the album's colour (plan.md 4.2).
+        let tint = self.art.borrow().as_ref().and_then(|(_, _, t)| *t);
+        let on_music = self.state.get() == State::Expanded
+            && self.expanded.current_tab().as_deref() == Some("music")
+            && self.media_state.borrow().active.is_some();
+        let fill = match (color, tint) {
+            (NotchColor::AccentFull, _) => Fill::AccentFull(accent),
+            (_, Some(t)) if on_music => Fill::AccentSoft(t),
+            (NotchColor::Black, _) => Fill::Black,
+            (NotchColor::AccentSoft, _) => Fill::AccentSoft(accent),
         };
         self.shape.set_fill(fill);
+    }
+
+    // ---- media ---------------------------------------------------------------
+
+    fn on_media(self: &Rc<Self>, ev: Event) {
+        match ev {
+            Event::State(st) => {
+                let active = st.active.as_ref();
+                // Drop art and lyrics that belong to another song.
+                let art_url = active.and_then(|t| t.art_url.clone());
+                let stale_art = self.art.borrow().as_ref().is_some_and(|(u, ..)| Some(u) != art_url.as_ref());
+                if stale_art || art_url.is_none() {
+                    self.set_art(None);
+                }
+                let key = active.map(mpris::song_key);
+                let stale_lyrics = self.lyrics.borrow().as_ref().is_some_and(|(k, _)| Some(k) != key.as_ref());
+                if stale_lyrics || key.is_none() {
+                    self.lyrics.replace(None);
+                    self.media.set_lyrics(None); // retarget below picks up the size
+                }
+
+                let playing = active.is_some_and(|t| t.status == Status::Playing);
+                self.media.set_state(&st);
+                self.idle.borrow_mut().set_media(playing);
+                self.media_state.replace(st);
+                self.update_fill();
+                self.retarget();
+            }
+            Event::Art { url, art } => {
+                let current = self.media_state.borrow().active.as_ref().and_then(|t| t.art_url.clone());
+                if current.as_deref() != Some(url.as_str()) {
+                    return; // the song moved on while it loaded
+                }
+                let (texture, tint) = match art {
+                    Some(a) => {
+                        let bytes = glib::Bytes::from_owned(a.rgba);
+                        let tex = gdk::MemoryTexture::new(
+                            a.width as i32,
+                            a.height as i32,
+                            gdk::MemoryFormat::R8g8b8a8,
+                            &bytes,
+                            a.width as usize * 4,
+                        );
+                        let tint = a.tint.map(|(r, g, b)| gdk::RGBA::new(r, g, b, 1.0));
+                        (Some(tex.upcast::<gdk::Texture>()), tint)
+                    }
+                    None => (None, None),
+                };
+                self.set_art(Some((url, texture, tint)));
+            }
+            Event::Lyrics { key, lyrics } => {
+                let current = self.media_state.borrow().active.as_ref().map(mpris::song_key);
+                if current.as_deref() != Some(key.as_str()) || !self.cfg.borrow().media.lyrics {
+                    return;
+                }
+                let resized = self.media.set_lyrics(lyrics.as_ref());
+                self.lyrics.replace(Some((key, lyrics)));
+                self.media_tick();
+                if resized {
+                    self.retarget();
+                }
+            }
+        }
+    }
+
+    fn set_art(&self, art: Option<ArtState>) {
+        let (texture, tint) = art.as_ref().map_or((None, None), |(_, t, c)| (t.clone(), *c));
+        self.idle.borrow().set_art(texture.as_ref(), tint);
+        self.media.set_art(texture.as_ref(), tint);
+        let color = tint.map_or_else(|| theme::hex(&self.theme.borrow().accent), |t| theme::hex(&t));
+        self.tint_css.load_from_string(&format!(
+            ".notch-seek highlight {{ background: {color}; }} .notch-play {{ color: {color}; }}"
+        ));
+        self.art.replace(art);
+        self.update_fill();
+    }
+
+    /// Seek bar and lyrics follow the song while the notch is open.
+    fn media_tick(&self) {
+        let st = self.media_state.borrow();
+        let Some(t) = st.active.as_ref() else { return };
+        let lyrics = self.lyrics.borrow();
+        let ly = lyrics.as_ref().and_then(|(_, l)| l.as_ref());
+        self.media.tick(t, ly, self.cfg.borrow().media.lyrics_offset_ms);
+    }
+
+    fn start_media_timer(self: &Rc<Self>) {
+        cancel(&self.media_timer);
+        self.media_tick();
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local(Duration::from_millis(MEDIA_TICK_MS), move || {
+            let Some(n) = weak.upgrade() else { return glib::ControlFlow::Break };
+            n.media_tick();
+            glib::ControlFlow::Continue
+        });
+        self.media_timer.replace(Some(id));
     }
 
     /// Reload config and theme shortly after any watched file changes.
@@ -338,11 +500,14 @@ impl Notch {
                 };
                 (self.idle.borrow().width(), h, r)
             }
-            State::Expanded => (expanded::WIDTH as f32, expanded::HEIGHT as f32, EXPANDED_RADIUS),
+            State::Expanded => (expanded::WIDTH as f32, self.expanded_h.get(), EXPANDED_RADIUS),
         }
     }
 
     fn retarget(self: &Rc<Self>) {
+        // The open notch is as tall as its content (lyrics, empty page …).
+        let eh = (self.expanded.natural_height() as f32).clamp(EXPANDED_MIN_H, SURFACE_H as f32);
+        self.expanded_h.set(eh);
         let (w, h, r) = self.targets();
         {
             let mut s = self.springs.borrow_mut();
@@ -353,7 +518,7 @@ impl Notch {
         let idle_h = self.cfg.borrow().notch.idle_height() as i32;
         self.shape.set_view_sizes(
             (self.idle.borrow().width() as i32, idle_h),
-            (expanded::WIDTH, expanded::HEIGHT),
+            (expanded::WIDTH, eh as i32),
         );
         self.start_ticking();
     }
@@ -408,7 +573,7 @@ impl Notch {
         let style = self.placed_style.get().unwrap_or(Style::Hanging);
         let (w, h, r) = (s.w.value.max(0.0), s.h.value.max(0.0), s.radius.value.max(0.0));
         let idle_h = self.cfg.borrow().notch.idle_height();
-        let p = ((h - idle_h) / (expanded::HEIGHT as f32 - idle_h)).clamp(0.0, 1.0);
+        let p = ((h - idle_h) / (self.expanded_h.get() - idle_h).max(1.0)).clamp(0.0, 1.0);
         Geom {
             w,
             h,
@@ -451,6 +616,8 @@ impl Notch {
         self.window.set_keyboard_mode(KeyboardMode::OnDemand);
         self.idle.borrow().root.set_can_target(false);
         self.expanded.root.set_can_target(true);
+        self.start_media_timer();
+        self.update_fill();
         self.retarget();
     }
 
@@ -463,6 +630,8 @@ impl Notch {
         self.window.set_keyboard_mode(KeyboardMode::None);
         self.expanded.root.set_can_target(false);
         self.idle.borrow().root.set_can_target(true);
+        cancel(&self.media_timer); // nothing ticks while closed
+        self.update_fill();
         self.retarget();
     }
 
@@ -488,23 +657,21 @@ impl Notch {
         let click = gtk::GestureClick::new();
         let weak = Rc::downgrade(self);
         click.connect_released(move |_, _, _, _| {
-            if let Some(n) = weak.upgrade() {
-                if n.state.get() == State::Idle {
+            if let Some(n) = weak.upgrade()
+                && n.state.get() == State::Idle {
                     n.expand();
                 }
-            }
         });
         self.shape.add_controller(click);
 
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                if let Some(n) = weak.upgrade() {
+            if key == gdk::Key::Escape
+                && let Some(n) = weak.upgrade() {
                     n.collapse();
                     return glib::Propagation::Stop;
                 }
-            }
             glib::Propagation::Proceed
         });
         self.window.add_controller(keys);

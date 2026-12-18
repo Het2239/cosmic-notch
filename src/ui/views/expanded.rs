@@ -1,17 +1,13 @@
-//! The open notch: a tab bar (Music · Calendar · Mail · Gemini) over a page
-//! stack. In phase 1 every page is a placeholder.
+//! The open notch: a tab bar over a page stack. Only tabs that are built
+//! are shown, and with a single tab there is no tab bar at all. Calendar,
+//! Mail and Gemini join in their phases (plan.md section 5).
 
 use gtk::prelude::*;
 
-pub const TABS: [(&str, &str, &str); 4] = [
-    ("music", "Music", "Media controls and lyrics arrive in phase 2"),
-    ("calendar", "Calendar", "Your agenda arrives in phase 6"),
-    ("mail", "Mail", "Unread mail arrives in phase 6"),
-    ("gemini", "Gemini", "The assistant arrives in phase 3"),
-];
+/// (name, title). Music is the only one built so far.
+pub const TABS: [(&str, &str); 1] = [("music", "Music")];
 
-pub const WIDTH: i32 = 640;
-pub const HEIGHT: i32 = 220;
+pub const WIDTH: i32 = 600;
 
 pub struct ExpandedView {
     pub root: gtk::Box,
@@ -20,13 +16,14 @@ pub struct ExpandedView {
 }
 
 impl ExpandedView {
-    pub fn new() -> Self {
+    /// `music` is the Music tab's page.
+    pub fn new(music: &impl IsA<gtk::Widget>) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
         root.add_css_class("notch-expanded");
-        root.set_margin_top(10);
-        root.set_margin_bottom(14);
-        root.set_margin_start(18);
-        root.set_margin_end(18);
+        root.set_margin_top(14);
+        root.set_margin_bottom(16);
+        root.set_margin_start(20);
+        root.set_margin_end(20);
 
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         bar.add_css_class("notch-tabs");
@@ -36,12 +33,13 @@ impl ExpandedView {
         stack.set_transition_type(gtk::StackTransitionType::Crossfade);
         stack.set_transition_duration(160);
         stack.set_vexpand(true);
+        stack.set_vhomogeneous(false); // height follows the visible page
 
         let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
-        for (name, title, note) in TABS {
-            let page = gtk::Label::new(Some(note));
-            page.add_css_class("notch-placeholder");
-            stack.add_named(&page, Some(name));
+        for (name, title) in TABS {
+            if name == "music" {
+                stack.add_named(music, Some(name));
+            }
 
             let b = gtk::ToggleButton::with_label(title);
             b.set_focus_on_click(false);
@@ -58,10 +56,24 @@ impl ExpandedView {
             buttons.push(b);
         }
         buttons[0].set_active(true);
+        bar.set_visible(TABS.len() > 1);
 
         root.append(&bar);
         root.append(&stack);
         Self { root, stack, buttons }
+    }
+
+    /// Height the open notch needs for what it shows now.
+    pub fn natural_height(&self) -> i32 {
+        self.root.measure(gtk::Orientation::Vertical, WIDTH).1
+    }
+
+    pub fn current_tab(&self) -> Option<String> {
+        self.stack.visible_child_name().map(|s| s.to_string())
+    }
+
+    pub fn connect_tab_changed(&self, f: impl Fn() + 'static) {
+        self.stack.connect_visible_child_name_notify(move |_| f());
     }
 
     pub fn show_first_tab(&self) {

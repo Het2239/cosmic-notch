@@ -1,15 +1,25 @@
-//! The closed notch: a left and a right slot (clock, date, CPU, RAM or empty).
+//! The closed notch: a left and a right slot (clock, date, CPU, RAM or
+//! empty). While media plays it also shows the cover on the left and the
+//! bars on the right (the plan's "compact" look), and the media takes the
+//! place of the right slot.
 
 use gtk::prelude::*;
-use gtk::glib;
+use gtk::{gdk, glib};
 
+use super::bars::Bars;
 use crate::config::Slot;
+
+/// Extra width for the cover and bars.
+const MEDIA_EXTRA: f32 = 72.0;
 
 pub struct IdleView {
     pub root: gtk::CenterBox,
     left: gtk::Label,
     right: gtk::Label,
+    thumb: gtk::Image,
+    bars: Bars,
     slots: (Slot, Slot),
+    media: bool,
     cpu: CpuSampler,
 }
 
@@ -17,19 +27,71 @@ impl IdleView {
     pub fn new() -> Self {
         let root = gtk::CenterBox::new();
         root.add_css_class("notch-idle");
-        let left = gtk::Label::new(None);
-        let right = gtk::Label::new(None);
-        Self { root, left, right, slots: (Slot::Empty, Slot::Empty), cpu: CpuSampler::default() }
+        // A fixed-size Image: artwork can't change its size.
+        let thumb = gtk::Image::new();
+        thumb.add_css_class("notch-thumb");
+        thumb.set_pixel_size(22);
+        thumb.set_size_request(22, 22);
+        thumb.set_valign(gtk::Align::Center);
+        thumb.set_overflow(gtk::Overflow::Hidden);
+        thumb.set_margin_start(10);
+        let bars = Bars::new();
+        bars.set_valign(gtk::Align::Center);
+        bars.set_margin_end(14);
+        Self {
+            root,
+            left: gtk::Label::new(None),
+            right: gtk::Label::new(None),
+            thumb,
+            bars,
+            slots: (Slot::Empty, Slot::Empty),
+            media: false,
+            cpu: CpuSampler::default(),
+        }
     }
 
     pub fn set_slots(&mut self, left: Slot, right: Slot) {
         self.slots = (left, right);
-        // One slot alone sits in the middle; two sit at the ends.
+        self.layout();
+    }
+
+    /// Shows or hides the media indicators.
+    pub fn set_media(&mut self, playing: bool) {
+        self.bars.set_playing(playing);
+        if self.media != playing {
+            self.media = playing;
+            self.layout();
+        }
+    }
+
+    pub fn set_art(&self, texture: Option<&gdk::Texture>, tint: Option<gdk::RGBA>) {
+        match texture {
+            Some(t) => self.thumb.set_paintable(Some(t)),
+            None => self.thumb.set_icon_name(Some("audio-x-generic-symbolic")),
+        }
+        self.bars.set_color(tint);
+    }
+
+    fn layout(&self) {
         let (l, r) = (&self.left, &self.right);
-        // Clearing the slots unparents the labels.
+        // Clearing the slots unparents the widgets.
         self.root.set_start_widget(None::<&gtk::Widget>);
         self.root.set_center_widget(None::<&gtk::Widget>);
         self.root.set_end_widget(None::<&gtk::Widget>);
+        let (left, right) = self.slots;
+        if self.media {
+            l.set_margin_start(0);
+            r.set_margin_end(0);
+            self.root.set_start_widget(Some(&self.thumb));
+            self.root.set_end_widget(Some(&self.bars));
+            match (left, right) {
+                (Slot::Empty, Slot::Empty) => {}
+                (Slot::Empty, _) => self.root.set_center_widget(Some(r)),
+                _ => self.root.set_center_widget(Some(l)),
+            }
+            return;
+        }
+        // One slot alone sits in the middle; two sit at the ends.
         let both = left != Slot::Empty && right != Slot::Empty;
         l.set_margin_start(if both { 16 } else { 0 });
         r.set_margin_end(if both { 16 } else { 0 });
@@ -44,11 +106,15 @@ impl IdleView {
         }
     }
 
-    /// Width the closed notch needs for the chosen slots.
+    /// Width the closed notch needs for what it shows.
     pub fn width(&self) -> f32 {
-        match self.slots {
-            (Slot::Empty, Slot::Empty) => 180.0,
-            (_, Slot::Empty) | (Slot::Empty, _) => 200.0,
+        let filled = [self.slots.0, self.slots.1].iter().filter(|s| **s != Slot::Empty).count();
+        if self.media {
+            return if filled == 0 { 120.0 } else { 200.0 } + MEDIA_EXTRA;
+        }
+        match filled {
+            0 => 180.0,
+            1 => 200.0,
             _ => 260.0,
         }
     }

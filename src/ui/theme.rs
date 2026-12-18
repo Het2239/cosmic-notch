@@ -25,7 +25,7 @@ const CLOCK: &str = "com.system76.CosmicAppletTime";
 const FALLBACK_ACCENT: gdk::RGBA = gdk::RGBA::new(0.388, 0.816, 0.875, 1.0);
 
 pub fn load() -> Theme {
-    let is_dark = read(MODE, "is_dark").map_or(true, |s| s.trim() == "true");
+    let is_dark = read(MODE, "is_dark").is_none_or(|s| s.trim() == "true");
     let accent = read(if is_dark { DARK } else { LIGHT }, "accent")
         .and_then(|s| parse_first_rgb(&s))
         .unwrap_or(FALLBACK_ACCENT);
@@ -103,6 +103,37 @@ window.notch-surface {{ background: transparent; }}
 .notch-tabs button:hover {{ color: rgba(255,255,255,0.9); background: rgba(255,255,255,0.06); }}
 .notch-tabs button:checked {{ color: {accent}; background: alpha({accent}, 0.14); }}
 .notch-placeholder {{ color: rgba(255,255,255,0.45); }}
+
+/* Media */
+.notch-thumb {{ border-radius: 6px; }}
+.notch-cover {{ border-radius: 12px; }}
+.notch-title {{ font-size: 16px; font-weight: 700; color: #fff; }}
+.notch-artist {{ font-size: 13px; color: rgba(255,255,255,0.6); }}
+.notch-time {{ font-size: 11px; color: rgba(255,255,255,0.5); font-feature-settings: "tnum"; }}
+.notch-player {{
+  background: rgba(255,255,255,0.08); border: none; box-shadow: none; min-height: 0;
+  padding: 2px 10px; border-radius: 999px; font-size: 11px; color: rgba(255,255,255,0.6);
+}}
+.notch-player:hover {{ background: rgba(255,255,255,0.14); color: #fff; }}
+.notch-player:disabled {{ background: transparent; padding: 2px 0; color: rgba(255,255,255,0.4); }}
+.notch-control {{
+  background: transparent; border: none; box-shadow: none;
+  color: rgba(255,255,255,0.9); border-radius: 999px; min-width: 40px; min-height: 40px; padding: 0;
+}}
+.notch-control image {{ -gtk-icon-size: 20px; }}
+.notch-control:hover {{ background: rgba(255,255,255,0.08); }}
+.notch-control:disabled {{ color: rgba(255,255,255,0.25); }}
+.notch-play {{ min-width: 48px; min-height: 48px; background: rgba(255,255,255,0.10); }}
+.notch-play:hover {{ background: rgba(255,255,255,0.16); }}
+.notch-play image {{ -gtk-icon-size: 24px; }}
+.notch-seek {{ padding: 6px 0; margin: 0; }}
+.notch-seek trough {{ min-height: 4px; border-radius: 2px; background: rgba(255,255,255,0.15); }}
+.notch-seek highlight {{ min-height: 4px; border-radius: 2px; background: {accent}; }}
+.notch-seek slider {{ min-width: 10px; min-height: 10px; margin: -4px; background: #fff; border-radius: 999px; box-shadow: none; border: none; opacity: 0; }}
+.notch-seek:hover slider {{ opacity: 1; }}
+.notch-lyrics {{ padding: 2px 8px; }}
+.notch-lyric {{ font-size: 17px; font-weight: 700; color: #fff; }}
+.notch-lyric-next {{ font-size: 13px; color: rgba(255,255,255,0.4); }}
 "#
     )
 }

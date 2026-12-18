@@ -12,6 +12,24 @@ use serde::Deserialize;
 #[serde(default)]
 pub struct Config {
     pub notch: NotchConfig,
+    pub media: MediaConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MediaConfig {
+    /// Prefer a player whose name contains this, e.g. "chromium"; empty = whatever plays.
+    pub preferred_player: String,
+    /// Look up lyrics on lrclib.net (sends title, artist, album, length).
+    pub lyrics: bool,
+    /// Shifts lyrics timing: positive if lyrics show too late.
+    pub lyrics_offset_ms: i64,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self { preferred_player: String::new(), lyrics: true, lyrics_offset_ms: 0 }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -110,7 +128,12 @@ remember_tab = true       # reopen on the tab you used last
 fast_animations = false
 color = "black"           # black | accent-soft | accent-full
 
-# More settings ([media], [gemini], [google]) arrive in later phases.
+[media]
+preferred_player = ""     # e.g. "chromium" or "firefox"; empty = whatever is playing
+lyrics = true             # sends title, artist, album and length to lrclib.net
+lyrics_offset_ms = 0      # raise if lyrics show too late, lower if too early
+
+# More settings ([gemini], [google]) arrive in later phases.
 "#;
 
 pub fn dir() -> PathBuf {
@@ -155,10 +178,9 @@ mod tests {
 
     #[test]
     fn idle_height_is_clamped() {
-        let mut c = NotchConfig::default();
-        c.idle_height = 5;
-        assert_eq!(c.idle_height(), 28.0);
-        c.idle_height = 99;
-        assert_eq!(c.idle_height(), 48.0);
+        let low = NotchConfig { idle_height: 5, ..Default::default() };
+        assert_eq!(low.idle_height(), 28.0);
+        let high = NotchConfig { idle_height: 99, ..Default::default() };
+        assert_eq!(high.idle_height(), 48.0);
     }
 }

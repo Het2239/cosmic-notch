@@ -137,13 +137,12 @@ mod imp {
             }
 
             for (child, a) in [(&self.idle, g.idle_alpha), (&self.expanded, g.expanded_alpha)] {
-                if a > 0.01 {
-                    if let Some(child) = child.borrow().as_ref() {
+                if a > 0.01
+                    && let Some(child) = child.borrow().as_ref() {
                         snapshot.push_opacity(a.clamp(0.0, 1.0) as f64);
                         obj.snapshot_child(child, snapshot);
                         snapshot.pop();
                     }
-                }
             }
 
             snapshot.pop(); // fill clip

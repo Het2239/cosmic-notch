@@ -2,6 +2,9 @@
 //! See plan.md for the full design; this is phase 1, the notch shell.
 
 mod config;
+mod lyrics;
+mod media;
+mod runtime;
 mod ui;
 
 use std::cell::RefCell;
@@ -16,9 +19,9 @@ thread_local! {
 }
 
 fn main() -> glib::ExitCode {
-    let app = gtk::Application::builder()
-        .application_id("org.cosmicnotch.Notch")
-        .build();
+    // COSMIC_NOTCH_APP_ID lets a dev build run beside an installed one.
+    let app_id = std::env::var("COSMIC_NOTCH_APP_ID").unwrap_or_else(|_| "org.cosmicnotch.Notch".into());
+    let app = gtk::Application::builder().application_id(app_id).build();
     app.connect_activate(|app| {
         // A second launch just activates the running instance.
         NOTCH.with(|n| {
