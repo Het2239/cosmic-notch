@@ -205,6 +205,7 @@ window.notch-surface {{ background: transparent; }}
 .ws-dots.interactive .ws-dot.active {{ min-width: 24px; }}
 
 /* Control center */
+flowboxchild {{ padding: 0; }}
 .cc-title {{ font-size: 17px; font-weight: 700; color: #fff; }}
 .cc-date {{ font-size: 15px; font-weight: 600; color: #fff; }}
 .cc-time {{ font-size: 19px; font-weight: 800; color: #fff; font-feature-settings: "tnum"; }}
@@ -264,6 +265,7 @@ vslider {{ min-width: 64px; }}
 }}
 .notch-row:hover {{ background: rgba(255,255,255,0.08); }}
 .notch-row-note {{ font-size: 11px; color: rgba(255,255,255,0.5); }}
+.cc-circle.cc-app-icon {{ background: rgba(255,255,255,0.85); }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{ background: rgba(255,255,255,0.2); min-width: 4px; border-radius: 4px; }}
 "#

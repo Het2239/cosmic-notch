@@ -10,6 +10,7 @@ pub mod keyboard;
 pub mod network;
 pub mod power;
 pub mod sound;
+pub mod tray;
 pub mod workspaces;
 
 use zbus::Connection;

@@ -26,10 +26,11 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::media::{self, MediaState, Status};
 use crate::system::power::Action;
-use crate::system::{Command, Update, bluetooth, dnd, keyboard, network, power, sound, workspaces};
+use crate::system::{Command, Update, bluetooth, dnd, keyboard, network, power, sound, tray, workspaces};
 use crate::ui::icons::{battery_icon, battery_text, network_look, profile_look, volume_icon, wifi_icon};
 use crate::ui::views::bars::Bars;
 use crate::ui::views::status::WorkspaceDots;
+use crate::ui::views::tray::TrayPages;
 use crate::ui::views::vslider::VSlider;
 
 /// After the user moves a slider, ignore incoming values this long so it
@@ -38,7 +39,7 @@ const SLIDER_HOLD: Duration = Duration::from_millis(900);
 /// How long a "tap again" confirmation stays armed.
 const CONFIRM: Duration = Duration::from_secs(4);
 /// Grid pages you can flip between with the dots and arrows.
-const PAGES: [&str; 2] = ["main", "more"];
+const PAGES: [&str; 3] = ["main", "more", "apps"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum List {
@@ -123,6 +124,8 @@ pub struct ControlView {
     /// Bluetooth was on when airplane mode started (restored after).
     bt_before_airplane: Cell<bool>,
     ws_cmd: UnboundedSender<workspaces::Command>,
+    /// Page 3 and the app menus.
+    tray: Rc<TrayPages>,
     /// The workspaces of the notch's monitor.
     workspaces: RefCell<Option<workspaces::Group>>,
     /// Do Not Disturb and keyboard layout files.
@@ -189,6 +192,7 @@ impl ControlView {
         cmd: UnboundedSender<Command>,
         media_cmd: UnboundedSender<media::Command>,
         ws_cmd: UnboundedSender<workspaces::Command>,
+        tray_cmd: UnboundedSender<tray::Command>,
         on_resize: impl Fn() + 'static,
         on_close: impl Fn() + 'static,
     ) -> Rc<Self> {
@@ -388,6 +392,10 @@ impl ControlView {
         pages.add_named(&more, Some("more"));
         pages.add_named(&list_page, Some("list"));
         pages.add_named(&power_page, Some("power"));
+        // ---- page 3: tray apps, and their menus
+        let tray = TrayPages::new(tray_cmd);
+        pages.add_named(&tray.apps, Some("apps"));
+        pages.add_named(&tray.menu, Some("traymenu"));
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         body.append(&brightness);
         body.append(&volume);
@@ -476,10 +484,18 @@ impl ControlView {
             dnd_on: Cell::new(false),
             bt_before_airplane: Cell::new(true),
             ws_cmd,
+            tray,
             workspaces: RefCell::new(None),
             monitors: RefCell::new(Vec::new()),
         });
         view.me.replace(Rc::downgrade(&view));
+        let weak = Rc::downgrade(&view);
+        view.tray.connect_navigate(move |to_menu| {
+            if let Some(v) = weak.upgrade() {
+                let name = if to_menu { "traymenu" } else { PAGES[v.page.get()] };
+                v.show_named(name, gtk::StackTransitionType::Crossfade);
+            }
+        });
         view.wire(&lock, &shot, &power_b, [&apps, &overview, &settings], &list_back, &power_back, &pw_connect);
         view.watch_files();
         view.refresh_all();
@@ -657,6 +673,7 @@ impl ControlView {
 
     /// Back to the first page (when the notch closes).
     pub fn reset(&self) {
+        self.tray.close();
         self.list_kind.set(None);
         self.pw_row.set_visible(false);
         self.page.set(0);
@@ -744,6 +761,11 @@ impl ControlView {
         self.refresh_dnd();
         self.refresh_workspaces();
         self.refresh_keyboard();
+    }
+
+    /// Tray apps and the open app menu.
+    pub fn apply_tray(&self, u: tray::Update) {
+        self.tray.apply(u);
     }
 
     /// The workspaces of the notch's monitor (or `None` without the

@@ -6,5 +6,6 @@ pub mod gradient_label;
 pub mod idle;
 pub mod media;
 pub mod status;
+pub mod tray;
 pub mod voice_orb;
 pub mod vslider;

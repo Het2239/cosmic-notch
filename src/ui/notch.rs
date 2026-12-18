@@ -182,12 +182,14 @@ impl Notch {
         // Control center: system backends feed the Control tab.
         let (sys_rx, sys_cmd) = crate::system::start();
         let (ws_rx, ws_cmd) = crate::system::workspaces::start();
+        let (tray_rx, tray_cmd) = crate::system::tray::start();
         let control = {
             let (m1, m2) = (me.clone(), me.clone());
             ControlView::new(
                 sys_cmd,
                 media_cmd.clone(),
                 ws_cmd,
+                tray_cmd,
                 move || {
                     if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
                         n.retarget();
@@ -285,6 +287,13 @@ impl Notch {
                 let Some(n) = weak.upgrade() else { break };
                 n.idle.borrow().apply_status(&u);
                 n.control.apply(u);
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(u) = tray_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.control.apply_tray(u);
             }
         });
         let weak = Rc::downgrade(&n);
