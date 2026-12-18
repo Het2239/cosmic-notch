@@ -93,6 +93,9 @@ impl Springs {
 
 pub struct Notch {
     window: gtk::ApplicationWindow,
+    /// An invisible full-width strip that keeps windows below the closed
+    /// notch (`reserve_top`), as COSMIC's panel did.
+    reserve: gtk::ApplicationWindow,
     shape: NotchShape,
     idle: RefCell<IdleView>,
     expanded: ExpandedView,
@@ -153,6 +156,24 @@ impl Notch {
         window.set_layer(Layer::Overlay);
         window.set_anchor(Edge::Top, true);
         window.set_keyboard_mode(KeyboardMode::None);
+
+        let reserve = gtk::ApplicationWindow::new(app);
+        reserve.add_css_class("notch-surface");
+        reserve.set_decorated(false);
+        reserve.set_default_size(1, 1);
+        reserve.set_child(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
+        reserve.init_layer_shell();
+        reserve.set_namespace(Some("cosmic-notch-reserve"));
+        reserve.set_layer(Layer::Bottom);
+        reserve.set_anchor(Edge::Top, true);
+        reserve.set_anchor(Edge::Left, true);
+        reserve.set_anchor(Edge::Right, true);
+        reserve.set_keyboard_mode(KeyboardMode::None);
+        reserve.connect_map(|w| {
+            if let Some(s) = w.surface() {
+                s.set_input_region(Some(&cairo::Region::create())); // never takes clicks
+            }
+        });
 
         let (media_rx, media_cmd) = mpris::start(cfg.media.preferred_player.clone(), cfg.media.lyrics);
         let media = MediaView::new(media_cmd.clone());
@@ -222,6 +243,7 @@ impl Notch {
         let fast = cfg.notch.fast_animations;
         let n = Rc::new(Self {
             window,
+            reserve,
             shape,
             idle: RefCell::new(idle),
             expanded,
@@ -378,6 +400,7 @@ impl Notch {
 
     fn apply_config(self: &Rc<Self>, new: Config) {
         let old = self.cfg.replace(new.clone());
+        self.control.set_config(&new);
         let c = &new.notch;
         let first = self.placed_style.get().is_none();
 
@@ -406,6 +429,14 @@ impl Notch {
             }
         }
 
+        // Before placing the notch: floating sits differently without the panel.
+        if first || old.desktop.hide_cosmic_panel != new.desktop.hide_cosmic_panel {
+            set_cosmic_panel(!new.desktop.hide_cosmic_panel);
+            if !first && let Some(style) = self.placed_style.get() {
+                self.place_style(style);
+            }
+        }
+
         if *self.placed_monitor.borrow() != Some(c.monitor.clone()) {
             self.place_on_monitor(&c.monitor);
             self.show_workspaces();
@@ -428,8 +459,30 @@ impl Notch {
             self.window.set_margin(Edge::Top, c.floating_gap);
         }
 
+        self.update_reserve();
         self.update_fill();
         self.retarget();
+    }
+
+    /// Sizes the strip kept free at the top, or drops it.
+    fn update_reserve(&self) {
+        let cfg = self.cfg.borrow();
+        // With COSMIC's panel on, its own zone already does this.
+        let wanted = cfg.desktop.reserve_top && !crate::system::panel::is_on();
+        if !wanted {
+            self.reserve.set_visible(false);
+            return;
+        }
+        let idle_h = cfg.notch.idle_height() as i32;
+        let zone = match cfg.notch.style {
+            Style::Hanging => idle_h,
+            Style::Floating => idle_h + 2 * cfg.notch.floating_gap,
+        };
+        self.reserve.set_exclusive_zone(zone);
+        self.reserve.set_monitor(find_monitor(&cfg.notch.monitor).as_ref());
+        if !self.reserve.is_visible() {
+            self.reserve.present();
+        }
     }
 
     fn apply_theme(&self, t: Theme) {
@@ -639,9 +692,11 @@ impl Notch {
                 self.window.set_exclusive_zone(-1);
                 self.window.set_margin(Edge::Top, 0);
             }
-            // 0: COSMIC keeps us clear of the panel by itself.
+            // 0: COSMIC keeps us clear of the panel by itself. Without the
+            // panel: from the top edge, ignoring our own reserved strip.
             Style::Floating => {
-                self.window.set_exclusive_zone(0);
+                let zone = if crate::system::panel::is_on() { 0 } else { -1 };
+                self.window.set_exclusive_zone(zone);
                 self.window.set_margin(Edge::Top, self.cfg.borrow().notch.floating_gap);
             }
         }
@@ -982,6 +1037,25 @@ impl Notch {
             format!("\"{}\"{by} ({state} in {})", t.title, t.identity)
         });
         Context { now, now_playing }
+    }
+}
+
+/// Shows or hides COSMIC's top panel, saying what happened.
+fn set_cosmic_panel(on: bool) {
+    use crate::system::panel;
+    let result = if on {
+        // Only undo what the notch did; a panel the user removed stays away.
+        if !panel::hidden_by_us() {
+            return;
+        }
+        panel::restore().map(|done| done.then_some("COSMIC's top panel restored"))
+    } else {
+        panel::hide().map(|done| done.then_some("COSMIC's top panel hidden (cosmic-notch restore-panel brings it back)"))
+    };
+    match result {
+        Ok(Some(msg)) => eprintln!("[cosmic-notch] {msg}"),
+        Ok(None) => {}
+        Err(e) => eprintln!("[cosmic-notch] {e}"),
     }
 }
 

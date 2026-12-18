@@ -18,6 +18,9 @@ use crate::runtime;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
+/// COSMIC's D-Bus-activatable service that provides the watcher. It runs
+/// alongside COSMIC's panel and quits with it, so the notch starts it.
+const COSMIC_WATCHER_SERVICE: &str = "com.system76.CosmicStatusNotifierWatcher";
 const ITEM_IFACE: &str = "org.kde.StatusNotifierItem";
 const MENU_IFACE: &str = "com.canonical.dbusmenu";
 
@@ -151,6 +154,8 @@ async fn run(
     let mut dirty: HashSet<String> = HashSet::new();
     let mut open_menu: Option<String> = None;
     let mut menu_dirty = false;
+    // Attempts to start the watcher since it was last seen.
+    let mut starts = 0u32;
 
     loop {
         if resync {
@@ -158,6 +163,7 @@ async fn run(
             let watcher = dbus::proxy(&conn, WATCHER, WATCHER_PATH, WATCHER).await?;
             match watcher.call::<_, _, ()>("RegisterStatusNotifierHost", &(host.as_str(),)).await {
                 Ok(()) => {
+                    starts = 0;
                     let keys: Vec<String> = watcher.get_property("RegisteredStatusNotifierItems").await.unwrap_or_default();
                     entries.clear();
                     for key in keys {
@@ -167,8 +173,17 @@ async fn run(
                     }
                 }
                 Err(e) => {
-                    eprintln!("[cosmic-notch] tray: no watcher yet ({e})");
                     entries.clear();
+                    // Its appearing triggers a resync (NameOwnerChanged).
+                    if starts < 3 {
+                        starts += 1;
+                        if let Err(err) = start_watcher(&conn).await {
+                            eprintln!("[cosmic-notch] tray: no watcher ({e}); starting it failed: {err}");
+                        }
+                    } else if starts == 3 {
+                        starts += 1;
+                        eprintln!("[cosmic-notch] tray: no watcher ({e}); giving up");
+                    }
                 }
             }
             send_items(&tx, &entries).await;
@@ -258,6 +273,13 @@ async fn run(
             }
         }
     }
+}
+
+/// Asks D-Bus to start COSMIC's watcher service.
+async fn start_watcher(conn: &Connection) -> zbus::Result<()> {
+    let bus = dbus::proxy(conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus").await?;
+    let _: u32 = bus.call("StartServiceByName", &(COSMIC_WATCHER_SERVICE, 0u32)).await?;
+    Ok(())
 }
 
 async fn send_items(tx: &async_channel::Sender<Update>, entries: &[Entry]) {

@@ -8,6 +8,7 @@ pub mod bluetooth;
 pub mod dnd;
 pub mod keyboard;
 pub mod network;
+pub mod panel;
 pub mod power;
 pub mod sound;
 pub mod tray;

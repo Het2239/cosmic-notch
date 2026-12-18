@@ -24,6 +24,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::config::{self, Config, OpenOn, Style};
 use crate::media::{self, MediaState, Status};
 use crate::system::power::Action;
 use crate::system::{Command, Update, bluetooth, dnd, keyboard, network, power, sound, tray, workspaces};
@@ -39,7 +40,7 @@ const SLIDER_HOLD: Duration = Duration::from_millis(900);
 /// How long a "tap again" confirmation stays armed.
 const CONFIRM: Duration = Duration::from_secs(4);
 /// Grid pages you can flip between with the dots and arrows.
-const PAGES: [&str; 3] = ["main", "more", "apps"];
+const PAGES: [&str; 4] = ["main", "more", "apps", "notch"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum List {
@@ -126,6 +127,14 @@ pub struct ControlView {
     ws_cmd: UnboundedSender<workspaces::Command>,
     /// Page 3 and the app menus.
     tray: Rc<TrayPages>,
+    // page 4: the notch's own settings
+    top_bar: Tile,
+    window_space: Tile,
+    style_tile: Tile,
+    open_on_tile: Tile,
+    lyrics_tile: Tile,
+    config_tile: Tile,
+    cfg: RefCell<Config>,
     /// The workspaces of the notch's monitor.
     workspaces: RefCell<Option<workspaces::Group>>,
     /// Do Not Disturb and keyboard layout files.
@@ -396,6 +405,22 @@ impl ControlView {
         let tray = TrayPages::new(tray_cmd);
         pages.add_named(&tray.apps, Some("apps"));
         pages.add_named(&tray.menu, Some("traymenu"));
+        // ---- page 4: the notch's settings (written to config.toml)
+        let top_bar = Tile::new("view-continuous-symbolic", "Top bar");
+        let window_space = Tile::new("view-fullscreen-symbolic", "Windows");
+        let style_tile = Tile::new("window-maximize-symbolic", "Style");
+        let open_on_tile = Tile::new("input-mouse-symbolic", "Opens on");
+        let lyrics_tile = Tile::new("audio-x-generic-symbolic", "Lyrics");
+        let config_tile = Tile::new("text-editor-symbolic", "All settings");
+        config_tile.subtitle.set_label("config.toml");
+        let notch_page = grid();
+        notch_page.attach(&top_bar.root, 0, 0, 1, 1);
+        notch_page.attach(&window_space.root, 1, 0, 1, 1);
+        notch_page.attach(&style_tile.root, 2, 0, 1, 1);
+        notch_page.attach(&open_on_tile.root, 0, 1, 1, 1);
+        notch_page.attach(&lyrics_tile.root, 1, 1, 1, 1);
+        notch_page.attach(&config_tile.root, 2, 1, 1, 1);
+        pages.add_named(&notch_page, Some("notch"));
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         body.append(&brightness);
         body.append(&volume);
@@ -485,6 +510,13 @@ impl ControlView {
             bt_before_airplane: Cell::new(true),
             ws_cmd,
             tray,
+            top_bar,
+            window_space,
+            style_tile,
+            open_on_tile,
+            lyrics_tile,
+            config_tile,
+            cfg: RefCell::new(Config::default()),
             workspaces: RefCell::new(None),
             monitors: RefCell::new(Vec::new()),
         });
@@ -547,6 +579,42 @@ impl ControlView {
         on(apps, |v| v.launch(&["cosmic-app-library"], true));
         on(overview, |v| v.launch(&["cosmic-workspaces"], true));
         on(settings, |v| v.launch(&["cosmic-settings"], false));
+        for w in [&self.top_bar.circle, &self.top_bar.body] {
+            on(w, |v| {
+                let hide = !v.cfg.borrow().desktop.hide_cosmic_panel;
+                v.set_option("desktop", "hide_cosmic_panel", &hide.to_string());
+            });
+        }
+        for w in [&self.window_space.circle, &self.window_space.body] {
+            on(w, |v| {
+                let reserve = !v.cfg.borrow().desktop.reserve_top;
+                v.set_option("desktop", "reserve_top", &reserve.to_string());
+            });
+        }
+        for w in [&self.style_tile.circle, &self.style_tile.body] {
+            on(w, |v| {
+                let next = if v.cfg.borrow().notch.style == Style::Hanging { "floating" } else { "hanging" };
+                v.set_option("notch", "style", &format!("\"{next}\""));
+            });
+        }
+        for w in [&self.open_on_tile.circle, &self.open_on_tile.body] {
+            on(w, |v| {
+                let next = if v.cfg.borrow().notch.open_on == OpenOn::Hover { "click" } else { "hover" };
+                v.set_option("notch", "open_on", &format!("\"{next}\""));
+            });
+        }
+        for w in [&self.lyrics_tile.circle, &self.lyrics_tile.body] {
+            on(w, |v| {
+                let on = !v.cfg.borrow().media.lyrics;
+                v.set_option("media", "lyrics", &on.to_string());
+            });
+        }
+        for w in [&self.config_tile.circle, &self.config_tile.body] {
+            on(w, |v| {
+                let path = config::path().to_string_lossy().into_owned();
+                v.launch(&["xdg-open", &path], true);
+            });
+        }
         for w in [&self.tiling.circle, &self.tiling.body] {
             on(w, |v| v.toggle_tiling());
         }
@@ -761,6 +829,30 @@ impl ControlView {
         self.refresh_dnd();
         self.refresh_workspaces();
         self.refresh_keyboard();
+    }
+
+    /// The notch's settings, for page 4 (after every config load).
+    pub fn set_config(&self, c: &Config) {
+        self.cfg.replace(c.clone());
+        let d = &c.desktop;
+        self.top_bar.set(!d.hide_cosmic_panel, "view-continuous-symbolic", if d.hide_cosmic_panel { "Hidden" } else { "COSMIC's shown" });
+        self.window_space.set(
+            d.reserve_top,
+            if d.reserve_top { "view-restore-symbolic" } else { "view-fullscreen-symbolic" },
+            if d.reserve_top { "Below notch" } else { "Full screen" },
+        );
+        let floating = c.notch.style == Style::Floating;
+        self.style_tile.set(floating, "window-maximize-symbolic", if floating { "Floating" } else { "Hanging" });
+        let click = c.notch.open_on == OpenOn::Click;
+        self.open_on_tile.set(click, "input-mouse-symbolic", if click { "Click" } else { "Hover" });
+        self.lyrics_tile.set(c.media.lyrics, "audio-x-generic-symbolic", if c.media.lyrics { "On" } else { "Off" });
+    }
+
+    /// Writes one setting; the config watcher then applies it.
+    fn set_option(&self, section: &str, key: &str, value: &str) {
+        if let Err(e) = config::set(section, key, value) {
+            self.show_status(&e);
+        }
     }
 
     /// Tray apps and the open app menu.

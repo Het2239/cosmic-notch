@@ -23,14 +23,32 @@ thread_local! {
     static NOTCH: RefCell<Option<Rc<ui::notch::Notch>>> = const { RefCell::new(None) };
 }
 
-const USAGE: &str = "usage: cosmic-notch [toggle | ai | voice]
+const USAGE: &str = "usage: cosmic-notch [toggle | ai | voice | restore-panel]
   (no command)  start the notch
   toggle        open or close the notch
   ai            open the AI tab, ready to type (`gemini` works too)
   voice         start talking to the AI; run again to stop
+  restore-panel bring COSMIC's top panel back (also set hide_cosmic_panel = false)
 Bind `ai` and `voice` to keyboard shortcuts in COSMIC Settings.";
 
 fn main() -> glib::ExitCode {
+    // Works without a running notch: the way back if anything goes wrong.
+    if std::env::args().nth(1).as_deref() == Some("restore-panel") {
+        return match system::panel::restore() {
+            Ok(true) => {
+                println!("COSMIC's top panel is back. Set hide_cosmic_panel = false in ~/.config/cosmic-notch/config.toml to keep it.");
+                glib::ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("COSMIC's top panel is already on.");
+                glib::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
     // COSMIC_NOTCH_APP_ID lets a dev build run beside an installed one.
     let app_id = std::env::var("COSMIC_NOTCH_APP_ID").unwrap_or_else(|_| "org.cosmicnotch.Notch".into());
     // A second `cosmic-notch …` hands its command to the running notch

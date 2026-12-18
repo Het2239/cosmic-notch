@@ -14,6 +14,23 @@ pub struct Config {
     pub notch: NotchConfig,
     pub media: MediaConfig,
     pub gemini: GeminiConfig,
+    pub desktop: DesktopConfig,
+}
+
+/// How the notch fits the desktop now that it replaces COSMIC's top panel.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DesktopConfig {
+    /// Take COSMIC's top panel away (saved, and put back when switched off).
+    pub hide_cosmic_panel: bool,
+    /// Keep windows below the closed notch, as the panel did.
+    pub reserve_top: bool,
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self { hide_cosmic_panel: true, reserve_top: true }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -188,6 +205,10 @@ live_model = "gemini-4-live"   # voice model (Gemini Live API)
 voice = "Aoede"           # female: Aoede, Kore, Leda, Zephyr; male: Puck, Charon, Fenrir, Orus
 mic_mode = "auto"         # auto | full (talk over it to interrupt) | half (mic off while it speaks)
 
+[desktop]
+hide_cosmic_panel = true  # the notch replaces COSMIC's top panel; false puts the panel back
+reserve_top = true        # keep windows below the closed notch; false lets them use the full screen
+
 # More settings ([google]) arrive in a later phase. The API key is never
 # stored here: the notch asks for it and keeps it in the system keyring.
 "#;
@@ -212,9 +233,90 @@ pub fn load() -> Result<Config, String> {
     toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Sets `key = value` in `[section]` of the config file, keeping its
+/// comments and layout (adds the key or section if missing). `value` is a
+/// TOML literal: `true`, `"floating"`. The file watcher applies it.
+pub fn set(section: &str, key: &str, value: &str) -> Result<(), String> {
+    let path = path();
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| TEMPLATE.to_owned());
+    let new = set_in(&text, section, key, value);
+    toml::from_str::<Config>(&new).map_err(|e| format!("config: {e}"))?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, new)
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn set_in(text: &str, section: &str, key: &str, value: &str) -> String {
+    let header = format!("[{section}]");
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let start = lines.iter().position(|l| l.trim() == header);
+    let Some(start) = start else {
+        // No such section: add it at the end.
+        let mut out = text.trim_end().to_owned();
+        out.push_str(&format!("\n\n{header}\n{key} = {value}\n"));
+        return out;
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .map_or(lines.len(), |i| start + 1 + i);
+    let found = (start + 1..end).find(|&i| {
+        let l = lines[i].trim_start();
+        l.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='))
+    });
+    match found {
+        Some(i) => {
+            // Keep a trailing comment, aligned as before.
+            let line = &lines[i];
+            let comment = line.find(" #").map(|c| &line[c..]).unwrap_or("");
+            let mut new = format!("{key} = {value}");
+            let comment_trim = comment.trim_start();
+            if !comment_trim.is_empty() {
+                let col = line.len() - comment_trim.len();
+                let pad = col.saturating_sub(new.len()).max(1);
+                new.push_str(&" ".repeat(pad));
+                new.push_str(comment_trim);
+            }
+            lines[i] = new;
+        }
+        None => {
+            // After the section's last setting, before blank lines.
+            let mut at = end;
+            while at > start + 1 && lines[at - 1].trim().is_empty() {
+                at -= 1;
+            }
+            lines.insert(at, format!("{key} = {value}"));
+        }
+    }
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sets_values_in_place() {
+        let t = "[notch]\nstyle = \"hanging\"         # comment\nidle_height = 36\n\n[desktop]\nreserve_top = true\n";
+        let r = set_in(t, "notch", "style", "\"floating\"");
+        assert!(r.contains("style = \"floating\"        # comment\n"), "{r}");
+        assert!(r.contains("idle_height = 36"));
+        let r = set_in(t, "desktop", "hide_cosmic_panel", "false");
+        assert!(r.contains("[desktop]\nreserve_top = true\nhide_cosmic_panel = false\n"), "{r}");
+        let r = set_in(t, "media", "lyrics", "false");
+        assert!(r.ends_with("[media]\nlyrics = false\n"), "{r}");
+        let r = set_in(t, "notch", "idle_height", "40");
+        assert!(r.contains("\nidle_height = 40\n"), "{r}");
+        // The template survives a round trip.
+        let r = set_in(TEMPLATE, "desktop", "reserve_top", "false");
+        let c: Config = toml::from_str(&r).unwrap();
+        assert!(!c.desktop.reserve_top);
+    }
 
     #[test]
     fn template_matches_defaults() {
