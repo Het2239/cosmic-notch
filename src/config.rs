@@ -265,6 +265,8 @@ pub struct NotchConfig {
     pub color: NotchColor,
     /// Overall look: macOS-like (own icons, Inter, glass) or COSMIC's.
     pub look: Look,
+    /// Fade out while a fullscreen window (video, game) has focus.
+    pub hide_in_fullscreen: bool,
     /// Which tabs show, in order (names from `ALL_TABS`).
     pub tabs: Vec<String>,
 }
@@ -284,6 +286,7 @@ impl Default for NotchConfig {
             fast_animations: false,
             color: NotchColor::Black,
             look: Look::Mac,
+            hide_in_fullscreen: true,
             tabs: ALL_TABS.iter().map(|t| (*t).to_owned()).collect(),
         }
     }
@@ -377,6 +380,7 @@ remember_tab = true       # reopen on the tab you used last
 fast_animations = false
 color = "black"           # black | accent-soft | accent-full
 look = "mac"              # "mac" (own icons, Inter, glass) or "cosmic" (COSMIC's icons, font, accent)
+hide_in_fullscreen = true # fade out while a fullscreen video or game has focus (shortcuts still open it)
 tabs = ["home", "music", "calendar", "mail", "drive", "focus", "shelf", "apps", "control", "ai"]  # which, in order
 
 [media]

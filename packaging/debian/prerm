@@ -1,0 +1,17 @@
+#!/bin/sh
+# On removal: close running notches from this package and give each user
+# back COSMIC's top panel (the notch hides it while it runs). Users who also
+# have their own copy in ~/.local/bin keep theirs.
+set -e
+case "$1" in
+remove|deconfigure)
+    pkill -TERM -x -f /usr/bin/cosmic-notch 2>/dev/null || true
+    for home in /home/* /root; do
+        [ -f "$home/.local/state/cosmic-notch/cosmic-panel-entries" ] || continue
+        [ -x "$home/.local/bin/cosmic-notch" ] && continue
+        user=$(stat -c %U "$home")
+        runuser -u "$user" -- env HOME="$home" /usr/bin/cosmic-notch restore-panel >/dev/null 2>&1 || true
+    done
+    ;;
+esac
+exit 0

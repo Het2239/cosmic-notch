@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Cosmic Notch
+Comment=The notch at the top of the screen
+Exec=/usr/bin/cosmic-notch-session
+Icon=org.cosmicnotch.Notch
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

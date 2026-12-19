@@ -9,7 +9,8 @@
 # - Output goes to ~/.local/state/cosmic-notch/notch.log (the last run's
 #   log is kept as notch.log.old).
 
-BIN="$HOME/.local/bin/cosmic-notch"
+# The notch sits next to this launcher (~/.local/bin, or /usr/bin from the .deb).
+BIN="$(dirname "$(readlink -f "$0")")/cosmic-notch"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/cosmic-notch"
 mkdir -p "$STATE"
 

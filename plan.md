@@ -342,7 +342,7 @@ Each phase ends with something that works on your machine.
 | **13. Google Drive** (2 days) | Recent files, search, upload from the shelf, AI search (11.6) | "Find my resume on Drive" opens it; a shelf file uploads with one click |
 | **14. Super controller** (4–5 days) | App launcher, window switcher, screenshots, system monitor (GPU included), more AI tools (11.7) | Apps, windows, screenshots and system stats are all a hover away, by mouse or voice |
 | **15. Looks** (2 days) | Retro cassette and vinyl music styles, slim/card peeks, tab order (11.8) | The Music tab can be a spinning cassette driven by the real playback |
-| **16. Polish and ship** (2–3 days) | Settings panel (style, monitor and so on), fullscreen hide via `wl_watch`, autostart, `.deb` package, error states, limit handling, docs | Installs with `sudo apt install ./cosmic-notch.deb` and starts at login |
+| **16. Polish and ship** (2–3 days) ✅ | Settings panel (style, monitor and so on), fullscreen hide via `wl_watch`, autostart, `.deb` package, error states, limit handling, docs | Installs with `sudo apt install ./cosmic-notch.deb` and starts at login |
 
 Rough total: **4–5 weeks** of evenings for phases 0–7, about **4 more** for 8–16. With me writing the code, mostly testing time on your side.
 
@@ -715,3 +715,18 @@ Send and receive files and text with the phone over the local network.
 - **`cosmic-notch quit`:** closes the running notch through the normal shutdown.
 - **Helpers die with the notch:** `pactl subscribe` and the GStreamer pipelines get `PR_SET_PDEATHSIG` (`ui::die_with_notch`). Before, every exit or crash left an orphaned `pactl` behind.
 - **build.rs:** reruns when `HOME` changes, since the rpath is built from it.
+
+### 11.13 Polish and ship (phase 16)
+**As built:**
+- **Fullscreen hide:** `[notch] hide_in_fullscreen = true` (default).
+  - The notch fades out and becomes click-through while the focused window is fullscreen on the workspace showing on the notch's monitor (`fullscreen_here`, from the window list).
+  - Peeks wait until it ends. A shortcut still opens the notch over the fullscreen window, and it fades again on close.
+  - Not tested against a real fullscreen window yet; the decision logic is unit-tested.
+- **`.deb`:** `packaging/build-deb.sh` builds `target/deb/cosmic-notch_<version>_amd64.deb`.
+  - Contents: `/usr/bin/cosmic-notch` (stripped) and the launcher; gtk4-layer-shell bundled in `/usr/lib/cosmic-notch` (rpath `$ORIGIN/../lib/cosmic-notch`, set through `COSMIC_NOTCH_RPATH` in build.rs, in a separate target dir); `/etc/xdg/autostart/cosmic-notch.desktop`; an app-library entry (`cosmic-notch toggle`); an original icon; and `copyright`.
+  - Depends comes from dpkg-shlibdeps, plus `pulseaudio-utils`. GStreamer and the portal are Recommends.
+  - The `prerm` hook, on remove, closes packaged notches and runs `restore-panel` for each user, except those who keep a `~/.local/bin` copy.
+  - The package was unpacked and run (bundled library found, launcher works); `sudo apt install` itself isn't tested here.
+- **Docs:** README.md (features, install, setup, settings, shortcuts, troubleshooting, credits).
+- **LICENSE:** GPL-3.0 (see 4.12).
+- **Not done:** a settings panel beyond Control's notch page (the rest is in `config.toml`, applied on save). Error and limit states are the ones built in earlier phases: Gemini falls back to another model, and Google, phone and weather errors show in their tabs.

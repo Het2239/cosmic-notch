@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Cosmic Notch
+GenericName=Notch
+Comment=Music, calendar, mail, AI and controls in a notch at the top of the screen
+Exec=cosmic-notch toggle
+Icon=org.cosmicnotch.Notch
+Terminal=false
+Categories=Utility;
+Keywords=notch;island;dynamic;panel;music;
+StartupNotify=false

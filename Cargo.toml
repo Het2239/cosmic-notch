@@ -2,6 +2,9 @@
 name = "cosmic-notch"
 version = "0.1.0"
 edition = "2024"
+description = "A Dynamic Island-style notch for the COSMIC desktop"
+license = "GPL-3.0-only"
+repository = "https://github.com/Het2239/cosmic-notch"
 
 [dependencies]
 async-channel = "2"

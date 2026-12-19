@@ -193,6 +193,8 @@ pub struct Notch {
     /// Blur behind the glass (mac look), once the surface exists.
     blur: RefCell<Option<super::blur::Blur>>,
     blur_tried: Cell<bool>,
+    /// Faded out for a focused fullscreen window.
+    fullscreen_hidden: Cell<bool>,
     /// Colours taken from the album art (seek bar, play button).
     tint_css: gtk::CssProvider,
 
@@ -552,6 +554,7 @@ impl Notch {
             css,
             blur: RefCell::new(None),
             blur_tried: Cell::new(false),
+            fullscreen_hidden: Cell::new(false),
             tint_css,
             cfg: RefCell::new(Config::default()),
             theme: RefCell::new(theme::load()),
@@ -704,6 +707,7 @@ impl Notch {
                 n.apps.set_windows(&st);
                 n.tools.update_windows(&st);
                 n.windows.replace(st);
+                n.update_fullscreen();
             }
         });
         let weak = Rc::downgrade(&n);
@@ -1050,7 +1054,7 @@ impl Notch {
             s.w.snap(w * 0.6);
             s.h.snap(h * 0.6);
             s.radius.snap(r);
-            s.alpha.set_target(1.0);
+            s.alpha.set_target(self.shown_alpha());
         } else if Some(c.style) != self.placed_style.get() {
             // Fade out, move, then grow back in (see `on_tick`).
             self.pending_style.set(Some(c.style));
@@ -1427,7 +1431,34 @@ impl Notch {
     }
 
     /// Hands this monitor's workspaces to the closed notch and Control tab.
+    /// Fades the notch out while the focused window is fullscreen on the
+    /// notch's monitor (its workspace is the one showing there), and back in
+    /// after. Open, it stays (a shortcut opened it on purpose).
+    fn update_fullscreen(self: &Rc<Self>) {
+        let hide = self.cfg.borrow().notch.hide_in_fullscreen && {
+            let ws = self.workspaces.borrow();
+            let shown = ws.group_for(self.connector().as_deref()).and_then(|g| g.workspaces.iter().find(|x| x.active)).map(|x| x.name.clone());
+            fullscreen_here(&self.windows.borrow(), shown.as_deref())
+        };
+        if self.fullscreen_hidden.replace(hide) == hide {
+            return;
+        }
+        if self.state.get() != State::Expanded {
+            self.springs.borrow_mut().alpha.set_target(self.shown_alpha());
+            self.start_ticking();
+        }
+        if !hide && self.peek_tab.get().is_none() && self.state.get() == State::Idle && !self.peek_queue.borrow().is_empty() {
+            self.next_peek(); // what came in meanwhile
+        }
+    }
+
+    /// Opacity the notch rests at: none while hidden for fullscreen.
+    fn shown_alpha(&self) -> f32 {
+        if self.fullscreen_hidden.get() && self.state.get() != State::Expanded { 0.0 } else { 1.0 }
+    }
+
     fn show_workspaces(self: &Rc<Self>) {
+        self.update_fullscreen();
         let connector = self.connector();
         let st = self.workspaces.borrow();
         let group = st.group_for(connector.as_deref());
@@ -1525,7 +1556,7 @@ impl Notch {
                 s.h.snap(h * 0.7);
                 s.h.set_target(h);
                 s.radius.snap(r);
-                s.alpha.set_target(1.0);
+                s.alpha.set_target(self.shown_alpha());
             }
             moving = true;
         }
@@ -1592,6 +1623,9 @@ impl Notch {
         if self.state.replace(State::Expanded) == State::Expanded {
             return;
         }
+        if self.fullscreen_hidden.get() {
+            self.springs.borrow_mut().alpha.set_target(1.0); // opened over a fullscreen window
+        }
         if !self.cfg.borrow().notch.remember_tab {
             self.expanded.show_first_tab();
         }
@@ -1629,6 +1663,9 @@ impl Notch {
         cancel(&self.close_timer);
         if self.state.replace(State::Idle) == State::Idle {
             return;
+        }
+        if self.fullscreen_hidden.get() {
+            self.springs.borrow_mut().alpha.set_target(0.0); // back out of the way
         }
         self.window.set_keyboard_mode(KeyboardMode::None);
         self.shortcut_open.set(false);
@@ -1935,7 +1972,8 @@ impl Notch {
     /// Shows the next waiting peek, or returns to the normal closed notch.
     fn next_peek(self: &Rc<Self>) {
         cancel(&self.peek_timer);
-        let next = if self.state.get() == State::Idle { self.peek_queue.borrow_mut().pop_front() } else { None };
+        // Held while hidden for a fullscreen window; shown when it ends.
+        let next = if self.state.get() == State::Idle && !self.fullscreen_hidden.get() { self.peek_queue.borrow_mut().pop_front() } else { None };
         let Some(item) = next else {
             if self.peek_tab.take().is_some() {
                 self.idle.borrow_mut().set_peek(None);
@@ -2567,6 +2605,17 @@ fn cancel(timer: &RefCell<Option<glib::SourceId>>) {
     }
 }
 
+/// The focused window is fullscreen on the workspace `shown` on the notch's
+/// monitor (`None`: not known, so assume it is).
+fn fullscreen_here(st: &crate::system::windows::State, shown: Option<&str>) -> bool {
+    st.windows.iter().find(|w| w.active).is_some_and(|w| {
+        w.fullscreen && !w.minimized && match (w.workspace.as_deref(), shown) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+    })
+}
+
 fn find_monitor(connector: &str) -> Option<gdk::Monitor> {
     let monitors = gdk::Display::default()?.monitors();
     (0..monitors.n_items())
@@ -2577,4 +2626,34 @@ fn find_monitor(connector: &str) -> Option<gdk::Monitor> {
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::windows::{State as Windows, Window};
+
+    fn w(active: bool, fullscreen: bool, ws: Option<&str>) -> Window {
+        Window {
+            key: 1,
+            app_id: "mpv".into(),
+            title: "video".into(),
+            active,
+            minimized: false,
+            maximized: false,
+            fullscreen,
+            workspace: ws.map(Into::into),
+            workspace_key: None,
+        }
+    }
+
+    #[test]
+    fn hides_only_for_a_focused_fullscreen_window_here() {
+        let st = |v: Vec<Window>| Windows { windows: v, ..Default::default() };
+        assert!(fullscreen_here(&st(vec![w(true, true, Some("1"))]), Some("1")));
+        assert!(!fullscreen_here(&st(vec![w(true, true, Some("2"))]), Some("1")), "another monitor's workspace");
+        assert!(!fullscreen_here(&st(vec![w(false, true, Some("1")), w(true, false, Some("1"))]), Some("1")), "fullscreen but not focused");
+        assert!(fullscreen_here(&st(vec![w(true, true, None)]), Some("1")), "unknown workspace counts as here");
+        assert!(!fullscreen_here(&st(vec![]), None));
+    }
 }
