@@ -1,4 +1,4 @@
-//! The Gemini API key in the system keyring (GNOME Keyring or KWallet),
+//! Secrets (the Gemini API key, Google sign-in) in the system keyring (GNOME Keyring or KWallet),
 //! through the freedesktop Secret Service D-Bus API. Never on disk in
 //! plain text (plan.md 3.1).
 //!
@@ -13,7 +13,7 @@ use zbus::wire::Variant;
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, proxy};
 
 const DEFAULT_COLLECTION: &str = "/org/freedesktop/secrets/aliases/default";
-const LABEL: &str = "cosmic-notch: Gemini API key";
+const GEMINI: (&str, &str) = ("gemini-api-key", "cosmic-notch: Gemini API key");
 
 /// (session, parameters, value, content type)
 type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
@@ -48,20 +48,33 @@ trait Prompt {
     fn completed(&self, dismissed: bool, result: OwnedVariant) -> zbus::Result<()>;
 }
 
-fn attributes() -> HashMap<&'static str, &'static str> {
-    HashMap::from([("application", "cosmic-notch"), ("kind", "gemini-api-key")])
+fn attributes(kind: &str) -> HashMap<&str, &str> {
+    HashMap::from([("application", "cosmic-notch"), ("kind", kind)])
 }
 
 pub async fn get_api_key() -> Result<Option<String>, String> {
-    get().await.map_err(|e| format!("keyring: {e}"))
+    get_secret(GEMINI.0).await
 }
 
 pub async fn set_api_key(key: &str) -> Result<(), String> {
-    set(key).await.map_err(|e| format!("keyring: {e}"))
+    set_secret(GEMINI.0, GEMINI.1, key).await
 }
 
 pub async fn delete_api_key() -> Result<(), String> {
-    delete().await.map_err(|e| format!("keyring: {e}"))
+    delete_secret(GEMINI.0).await
+}
+
+/// Any secret, by kind (e.g. "google-refresh-token").
+pub async fn get_secret(kind: &str) -> Result<Option<String>, String> {
+    get(kind).await.map_err(|e| format!("keyring: {e}"))
+}
+
+pub async fn set_secret(kind: &str, label: &str, value: &str) -> Result<(), String> {
+    set(kind, label, value).await.map_err(|e| format!("keyring: {e}"))
+}
+
+pub async fn delete_secret(kind: &str) -> Result<(), String> {
+    delete(kind).await.map_err(|e| format!("keyring: {e}"))
 }
 
 async fn connect() -> zbus::Result<(Connection, ServiceProxy<'static>, OwnedObjectPath)> {
@@ -71,9 +84,9 @@ async fn connect() -> zbus::Result<(Connection, ServiceProxy<'static>, OwnedObje
     Ok((conn, service, session))
 }
 
-async fn get() -> zbus::Result<Option<String>> {
+async fn get(kind: &str) -> zbus::Result<Option<String>> {
     let (conn, service, session) = connect().await?;
-    let (mut unlocked, locked) = service.search_items(attributes()).await?;
+    let (mut unlocked, locked) = service.search_items(attributes(kind)).await?;
     if unlocked.is_empty() && !locked.is_empty() {
         let (done, prompt) = service.unlock(&locked).await?;
         unlocked = done;
@@ -81,7 +94,7 @@ async fn get() -> zbus::Result<Option<String>> {
             if !run_prompt(&conn, &prompt).await? {
                 return Ok(None); // the user dismissed the unlock prompt
             }
-            unlocked = service.search_items(attributes()).await?.0;
+            unlocked = service.search_items(attributes(kind)).await?.0;
         }
     }
     let Some(item) = unlocked.into_iter().next() else { return Ok(None) };
@@ -92,15 +105,15 @@ async fn get() -> zbus::Result<Option<String>> {
         .filter(|s| !s.is_empty()))
 }
 
-async fn set(key: &str) -> zbus::Result<()> {
+async fn set(kind: &str, label: &str, value: &str) -> zbus::Result<()> {
     let (conn, _service, session) = connect().await?;
     let collection = CollectionProxy::builder(&conn).path(DEFAULT_COLLECTION).build().await?;
-    let attrs: HashMap<String, String> = attributes().into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+    let attrs: HashMap<String, String> = attributes(kind).into_iter().map(|(k, v)| (k.into(), v.into())).collect();
     let props = HashMap::from([
-        ("org.freedesktop.Secret.Item.Label", Variant::from(LABEL)),
+        ("org.freedesktop.Secret.Item.Label", Variant::from(label)),
         ("org.freedesktop.Secret.Item.Attributes", Variant::from(attrs)),
     ]);
-    let secret: Secret = (session, Vec::new(), key.as_bytes().to_vec(), "text/plain".into());
+    let secret: Secret = (session, Vec::new(), value.as_bytes().to_vec(), "text/plain".into());
     let (_, prompt) = collection.create_item(props, &secret, true).await?;
     if prompt.as_str() != "/" && !run_prompt(&conn, &prompt).await? {
         return Err(zbus::Error::Failure("saving was cancelled".into()));
@@ -108,9 +121,9 @@ async fn set(key: &str) -> zbus::Result<()> {
     Ok(())
 }
 
-async fn delete() -> zbus::Result<()> {
+async fn delete(kind: &str) -> zbus::Result<()> {
     let (conn, service, _) = connect().await?;
-    let (unlocked, locked) = service.search_items(attributes()).await?;
+    let (unlocked, locked) = service.search_items(attributes(kind)).await?;
     for path in unlocked.into_iter().chain(locked) {
         let item = ItemProxy::builder(&conn).path(path).build().await?;
         let prompt = item.delete().await?;

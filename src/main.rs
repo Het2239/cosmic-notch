@@ -5,6 +5,7 @@ mod audio;
 mod config;
 mod dbus;
 mod gemini;
+mod google;
 mod lyrics;
 mod media;
 mod runtime;
@@ -24,12 +25,15 @@ thread_local! {
     static NOTCH: RefCell<Option<Rc<ui::notch::Notch>>> = const { RefCell::new(None) };
 }
 
-const USAGE: &str = "usage: cosmic-notch [toggle | ai | voice | restore-panel]
+const USAGE: &str = "usage: cosmic-notch [toggle | ai | voice | restore-panel | google-login | google-logout]
   (no command)  start the notch
   toggle        open or close the notch
   ai            open the AI tab, ready to type (`gemini` works too)
   voice         start talking to the AI; run again to stop
   restore-panel bring COSMIC's top panel back (also set hide_cosmic_panel = false)
+  google-login [--client client_secret.json]
+                sign in to Google for the Calendar and Mail tabs (see plan.md 7.3)
+  google-logout forget the Google sign-in
 Bind `ai` and `voice` to keyboard shortcuts in COSMIC Settings.";
 
 fn main() -> glib::ExitCode {
@@ -49,6 +53,33 @@ fn main() -> glib::ExitCode {
                 glib::ExitCode::FAILURE
             }
         };
+    }
+    // Sign-in runs in the terminal too, without a notch.
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match argv.first().map(String::as_str) {
+        Some("google-login") => {
+            let client = argv.iter().position(|a| a == "--client").and_then(|i| argv.get(i + 1));
+            return match google::login_cli(client.map(String::as_str)) {
+                Ok(()) => glib::ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{e}");
+                    glib::ExitCode::FAILURE
+                }
+            };
+        }
+        Some("google-logout") => {
+            return match google::logout_cli() {
+                Ok(()) => {
+                    println!("Signed out of Google.");
+                    glib::ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    glib::ExitCode::FAILURE
+                }
+            };
+        }
+        _ => {}
     }
     // COSMIC_NOTCH_APP_ID lets a dev build run beside an installed one.
     let app_id = std::env::var("COSMIC_NOTCH_APP_ID").unwrap_or_else(|_| "org.cosmicnotch.Notch".into());

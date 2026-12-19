@@ -1,2 +1,5 @@
 Aya-Notch-*.zip
 /target/
+
+# Google OAuth client files: never commit
+client_secret*.json

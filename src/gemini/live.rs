@@ -222,10 +222,12 @@ async fn session(
                             let mut responses = Vec::new();
                             for call in calls {
                                 let name = call["name"].as_str().unwrap_or_default();
-                                let (response, done) = tools.call(name, &call["args"]);
+                                let (response, done) = tools.call(name, &call["args"]).await;
                                 let _ = events.send(Event::Tool(done)).await;
                                 responses.push(json!({"id": call["id"], "name": name, "response": response}));
                             }
+                            // A confirmation can take a while: that wasn't idling.
+                            *last_activity = Instant::now();
                             let msg = json!({"toolResponse": {"functionResponses": responses}});
                             ws.send(Message::text(msg.to_string())).await.map_err(|e| format!("connection lost: {e}"))?;
                         }
@@ -434,7 +436,7 @@ mod tests {
                             let mut responses = Vec::new();
                             for c in calls {
                                 let name = c["name"].as_str().unwrap_or_default();
-                                let (response, done) = tools.call(name, &c["args"]);
+                                let (response, done) = tools.call(name, &c["args"]).await;
                                 println!("  tool after {:.1} s: {name} {} -> {}", t0.elapsed().as_secs_f32(), c["args"], done.note);
                                 called = true;
                                 responses.push(json!({"id": c["id"], "name": name, "response": response}));

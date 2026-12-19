@@ -601,6 +601,65 @@ impl GeminiView {
         });
     }
 
+    /// Asks the AI something from elsewhere in the notch ("Summarise").
+    pub fn prompt(self: &Rc<Self>, text: &str) {
+        if self.current.borrow().is_some() || self.voice.borrow().is_some() {
+            return; // busy; the user can ask again
+        }
+        self.ask(text, text);
+    }
+
+    /// "Add to your calendar?" with Add / Cancel, in the conversation.
+    pub fn confirm(&self, c: tools::Confirm) {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        card.add_css_class("gc-confirm");
+        let q = gtk::Label::new(Some(&c.question));
+        q.add_css_class("gc-title");
+        q.set_xalign(0.0);
+        let d = gtk::Label::new(Some(&c.detail));
+        d.add_css_class("gc-sub");
+        d.set_xalign(0.0);
+        d.set_wrap(true);
+        d.set_max_width_chars(1);
+        d.set_hexpand(true);
+        let yes = gtk::Button::with_label(&c.action);
+        yes.add_css_class("notch-pill-button");
+        yes.add_css_class("gc-primary");
+        let no = gtk::Button::with_label("Cancel");
+        no.add_css_class("notch-chip");
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        buttons.set_margin_top(4);
+        buttons.append(&yes);
+        buttons.append(&no);
+        card.append(&q);
+        card.append(&d);
+        card.append(&buttons);
+        let answer = Rc::new(RefCell::new(Some(c.answer)));
+        for (b, ok) in [(&yes, true), (&no, false)] {
+            let (answer, buttons, done) = (answer.clone(), buttons.clone(), c.action.clone());
+            b.connect_clicked(move |_| {
+                let Some(tx) = answer.borrow_mut().take() else { return };
+                let sent = tx.send(ok).is_ok();
+                let note = match (sent, ok) {
+                    (false, _) => "Too late: nothing was changed.".to_owned(),
+                    (true, true) => format!("{done}ing…"),
+                    (true, false) => "Cancelled".to_owned(),
+                };
+                while let Some(w) = buttons.first_child() {
+                    buttons.remove(&w);
+                }
+                let l = gtk::Label::new(Some(&note));
+                l.add_css_class("gc-sub");
+                buttons.append(&l);
+            });
+        }
+        self.welcome.set_visible(false);
+        self.chips.set_visible(false);
+        self.thread.append(&card);
+        self.scroll_to_end();
+        (self.on_resize)();
+    }
+
     /// Shows `shown` as the user's message and sends `prompt`.
     fn ask(self: &Rc<Self>, shown: &str, prompt: &str) {
         self.status.set_visible(false);

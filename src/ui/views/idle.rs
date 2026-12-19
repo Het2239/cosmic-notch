@@ -1,7 +1,8 @@
 //! The closed notch: a left and a right slot (clock, date, CPU, RAM,
 //! workspace dots, status icons or empty). While media plays it also shows the cover on the left and the
 //! bars on the right (the plan's "compact" look), and the media takes the
-//! place of the right slot.
+//! place of the right slot. A peek (next meeting, new mail) briefly takes
+//! over the whole closed notch.
 
 use std::rc::Rc;
 
@@ -25,6 +26,11 @@ pub struct IdleView {
     slots: (Slot, Slot),
     media: bool,
     cpu: CpuSampler,
+    peek: gtk::Box,
+    peek_icon: gtk::Image,
+    peek_label: gtk::Label,
+    /// The peek's text while one shows.
+    peeking: Option<String>,
 }
 
 impl IdleView {
@@ -42,7 +48,22 @@ impl IdleView {
         let bars = Bars::new();
         bars.set_valign(gtk::Align::Center);
         bars.set_margin_end(14);
+        let peek_icon = gtk::Image::new();
+        peek_icon.set_pixel_size(16);
+        peek_icon.add_css_class("notch-peek-icon");
+        let peek_label = gtk::Label::new(None);
+        peek_label.add_css_class("notch-peek");
+        peek_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        peek_label.set_max_width_chars(48);
+        let peek = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        peek.set_valign(gtk::Align::Center);
+        peek.append(&peek_icon);
+        peek.append(&peek_label);
         Self {
+            peek,
+            peek_icon,
+            peek_label,
+            peeking: None,
             root,
             left: SlotView::new(),
             right: SlotView::new(),
@@ -88,6 +109,19 @@ impl IdleView {
         self.right.dots.set(group);
     }
 
+    /// Shows `(icon, text)` in place of everything else, or ends the peek.
+    pub fn set_peek(&mut self, peek: Option<(&str, &str)>) {
+        match peek {
+            Some((icon, text)) => {
+                self.peek_icon.set_icon_name(Some(icon));
+                self.peek_label.set_label(text);
+                self.peeking = Some(text.to_owned());
+            }
+            None => self.peeking = None,
+        }
+        self.layout();
+    }
+
     fn layout(&self) {
         let (left, right) = self.slots;
         self.left.show(left);
@@ -97,6 +131,10 @@ impl IdleView {
         self.root.set_start_widget(None::<&gtk::Widget>);
         self.root.set_center_widget(None::<&gtk::Widget>);
         self.root.set_end_widget(None::<&gtk::Widget>);
+        if self.peeking.is_some() {
+            self.root.set_center_widget(Some(&self.peek));
+            return;
+        }
         if self.media {
             l.set_margin_start(0);
             r.set_margin_end(0);
@@ -126,6 +164,9 @@ impl IdleView {
 
     /// Width the closed notch needs for what it shows.
     pub fn width(&self) -> f32 {
+        if let Some(t) = &self.peeking {
+            return (t.chars().count().min(48) as f32 * 7.4 + 84.0).clamp(240.0, 460.0);
+        }
         let (left, right) = self.slots;
         let (lw, rw) = (self.slot_width(left), self.slot_width(right));
         if self.media {

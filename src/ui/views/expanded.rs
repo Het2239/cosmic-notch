@@ -1,6 +1,5 @@
-//! The open notch: a tab bar over a page stack. Only tabs that are built
-//! are shown, and with a single tab there is no tab bar at all. Calendar
-//! and Mail join in phase 6 (plan.md section 5).
+//! The open notch: a tab bar over a page stack (Music, Calendar, Mail,
+//! Control, AI). With a single tab there is no tab bar at all.
 
 use gtk::prelude::*;
 

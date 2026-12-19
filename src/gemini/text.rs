@@ -101,7 +101,7 @@ async fn stream_inner(key: &str, req: &Request, tx: &async_channel::Sender<Event
         let mut results = Vec::new();
         for call in &out.calls {
             let name = call["name"].as_str().unwrap_or_default();
-            let (response, done) = tools.call(name, &call["args"]);
+            let (response, done) = tools.call(name, &call["args"]).await;
             if tx.send(Event::Tool(done)).await.is_err() {
                 return Ok(());
             }

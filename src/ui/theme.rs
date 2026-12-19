@@ -266,6 +266,42 @@ vslider {{ min-width: 64px; }}
 .notch-row:hover {{ background: rgba(255,255,255,0.08); }}
 .notch-row-note {{ font-size: 11px; color: rgba(255,255,255,0.5); }}
 .cc-circle.cc-app-icon {{ background: rgba(255,255,255,0.85); }}
+/* Peeks in the closed notch */
+.notch-idle label.notch-peek {{ font-size: 13px; font-weight: 600; color: #fff; }}
+.notch-peek-icon {{ color: {accent}; }}
+
+/* Calendar and Mail */
+.gc-signin-icon {{ color: {accent}; margin-bottom: 2px; }}
+.gc-day {{ font-size: 11px; font-weight: 700; color: rgba(255,255,255,0.45); margin: 6px 4px 2px; }}
+.gc-row {{ border-radius: 12px; padding: 7px 10px; }}
+.gc-row:hover {{ background: rgba(255,255,255,0.07); }}
+.gc-row.now {{ background: alpha({accent}, 0.14); }}
+.gc-bar {{ min-width: 3px; border-radius: 2px; background: alpha({accent}, 0.55); }}
+.gc-row.now .gc-bar {{ background: {accent}; }}
+.gc-row.past {{ opacity: 0.45; }}
+.gc-check {{
+  min-width: 18px; min-height: 18px; padding: 0; margin: 0 2px 0 4px; border-radius: 999px;
+  background: transparent; border: 2px solid rgba(255,255,255,0.45); box-shadow: none;
+}}
+.gc-check:hover {{ border-color: {accent}; background: alpha({accent}, 0.2); }}
+.gc-check.done {{ border-color: {accent}; background: {accent}; }}
+.gc-sub.gc-overdue {{ color: #ff9b8f; }}
+.gc-time {{ font-size: 13px; font-weight: 700; color: #fff; font-feature-settings: "tnum"; }}
+.gc-time-end {{ font-size: 11px; color: rgba(255,255,255,0.45); font-feature-settings: "tnum"; }}
+.gc-title {{ font-size: 14px; font-weight: 700; color: #fff; }}
+.gc-subject {{ font-size: 13px; color: rgba(255,255,255,0.85); }}
+.gc-sub {{ font-size: 12px; color: rgba(255,255,255,0.55); }}
+.gc-join {{
+  background: {accent}; color: {on_accent}; border: none; box-shadow: none;
+  border-radius: 999px; min-height: 0; padding: 5px 16px; font-weight: 700;
+}}
+.gc-join:hover {{ background: shade({accent}, 1.1); }}
+.gc-primary {{ background: alpha({accent}, 0.85); color: {on_accent}; }}
+.gc-primary:hover {{ background: {accent}; }}
+.gc-primary:disabled {{ background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.5); }}
+.gc-summarise {{ margin-right: 4px; }}
+.notch-icon-button.armed {{ background: rgba(255,90,90,0.45); color: #fff; }}
+.gc-confirm {{ background: rgba(255,255,255,0.07); border-radius: 16px; padding: 10px 14px; margin: 2px 0 2px 24px; }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{ background: rgba(255,255,255,0.2); min-width: 4px; border-radius: 4px; }}
 "#

@@ -1,8 +1,10 @@
 # Cosmic Notch: Gemini-powered notch for Pop!_OS COSMIC
 
-Build plan, as of 18 Dec 2026
+Build plan, as of 19 Dec 2026
 
 A notch in the style of the Mac "Dynamic Island" that sits at the top centre of the screen on Pop!_OS COSMIC. It shows whatever media is playing (YouTube Music in the browser, or any other player), Google Calendar and Gmail. It also has an Android-style Gemini assistant that you type to or talk to **inside the notch**, and it answers there in text and out loud. No browser windows are involved.
+
+Since 19 Dec 2026 the aim is wider: a **super controller** for the whole PC. The notch already replaces COSMIC's top bar; phases 8–15 add focus timers, reminders, notifications, clipboard history, a file shelf, phone transfer, weather, finance, Google Drive and more (section 11).
 
 ---
 
@@ -25,7 +27,7 @@ A notch in the style of the Mac "Dynamic Island" that sits at the top centre of 
 - Follows COSMIC's light and dark theme and accent colour.
 
 **Non-goals (for now)**
-- Copying Aya Notch's code or assets. We studied its design statically (see `docs/aya-notch-study.md`) and took ideas only.
+- Copying Aya Notch's code or assets. We studied its design statically (see `docs/aya-notch-study.md`). Its feature list is a checklist of *what* to build (section 11); every feature is designed and written from scratch for COSMIC, with our own look.
 - Scraping gemini.google.com with cookies. It's against Google's terms, puts your account at risk and breaks often.
 - Windows or macOS support.
 - Being published as a public app. It's for personal use, so Google's app verification isn't needed.
@@ -332,9 +334,17 @@ Each phase ends with something that works on your machine.
 | **5d. Remove COSMIC's bar** (½ day) | Hide/restore COSMIC's panel with backup, polish | COSMIC's bar is gone and nothing is missing |
 | **6. AI actions** (1–2 days) | Function calling in text and voice, reusing the `system` and media backends; confirm chips | "Skip this song", "volume to 30", "turn off Bluetooth" work by voice and text |
 | **7. Google** (3–4 days) | OAuth, keyring, Calendar and Mail tabs, peeks, calendar and Gmail tools | Next meeting shows with a countdown; "any important mail?" gets a spoken summary |
-| **8. Polish and ship** (2–3 days) | Settings panel (style, monitor and so on), fullscreen hide via `wl_watch`, autostart, `.deb` package, error states, limit handling, docs | Installs with `sudo apt install ./cosmic-notch.deb` and starts at login |
+| **8. Notifications and reminders** (3 days) | One-line notifications, reminders, water, prayer times on one scheduler + peek engine (11.1) | A Discord message shows as a one-line peek; "remind me in 20 minutes to stretch" peeks on time |
+| **9. Focus and quick log** (2 days) | Pomodoro timer in the closed notch with auto-DND; quick log notes (11.2) | A 25-minute focus runs in the closed notch with DND on, then a break peek |
+| **10. Clipboard and shelf** (3 days) | Clipboard history; file shelf with drag in and out (11.3) | Copy three things, paste the first again from the notch; drop a file on the notch and drag it into an email later |
+| **11. Phone transfer** (3 days) | Send and receive files and text with the phone (11.4) | A photo from the phone lands in Downloads with a peek; a file from the shelf reaches the phone |
+| **12. Home, weather and finance** (3 days) | Home overview tab, weather, watchlist, configurable tabs (11.5) | The Home tab shows the day at a glance; the closed notch can show the temperature or a ticker |
+| **13. Google Drive** (2 days) | Recent files, search, upload from the shelf, AI search (11.6) | "Find my resume on Drive" opens it; a shelf file uploads with one click |
+| **14. Super controller** (4–5 days) | App launcher, window switcher, screenshots, system monitor (GPU included), more AI tools (11.7) | Apps, windows, screenshots and system stats are all a hover away, by mouse or voice |
+| **15. Looks** (2 days) | Retro cassette and vinyl music styles, slim/card peeks, tab order (11.8) | The Music tab can be a spinning cassette driven by the real playback |
+| **16. Polish and ship** (2–3 days) | Settings panel (style, monitor and so on), fullscreen hide via `wl_watch`, autostart, `.deb` package, error states, limit handling, docs | Installs with `sudo apt install ./cosmic-notch.deb` and starts at login |
 
-Rough total: **4–5 weeks** of evenings for one person. With me writing the code, mostly testing time on your side.
+Rough total: **4–5 weeks** of evenings for phases 0–7, about **4 more** for 8–16. With me writing the code, mostly testing time on your side.
 
 ---
 
@@ -430,10 +440,16 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 ### 7.3 Google Calendar and Gmail (phase 7)
 1. Go to **console.cloud.google.com**, create a project and name it "cosmic-notch".
-2. Enable **Google Calendar API** and **Gmail API**.
-3. Set up the OAuth consent screen: External, Testing, with your Gmail added as a test user.
+2. Enable **Google Calendar API**, **Gmail API** and **Google Tasks API** (APIs & Services → Library).
+3. Set up the OAuth consent screen (Google Auth Platform): External, add your Gmail as a test user, and add the scopes `calendar.events`, `calendar.calendarlist.readonly`, `tasks` and `gmail.readonly`.
+   - **In production** (Audience → Publish app) is best: Google warns once that the app is unverified (*Advanced → Go to cosmic-notch*), and the sign-in lasts.
+   - **Testing** also works, but Google ends the sign-in after 7 days; the notch then shows "Sign in again".
 4. Create credentials: OAuth client ID → **Desktop app**, then download the JSON.
-5. Run `cosmic-notch google-login --client ./client_secret.json`. A browser opens once; approve it and you're done.
+5. Open the notch's **Calendar** tab → **Choose client file…** and pick the JSON (or run `cosmic-notch google-login --client ./client_secret.json`). The browser opens once; approve it and you're done.
+
+The client and the sign-in are stored in the system keyring, never in the config. `cosmic-notch google-logout` (or the sign-out button in the Calendar tab, clicked twice) forgets the sign-in.
+
+As built: the Calendar tab lists today (finished events greyed) and tomorrow from every calendar ticked in Google Calendar, plus open Google Tasks (overdue, today, tomorrow, undated; tick one to mark it done), with a Join button from 15 minutes before a video call; the Mail tab lists the newest unread mail and opens threads in Gmail, and **✦ Summarise** asks the AI. The closed notch peeks before meetings and on new mail (`[google]` settings). The AI can list and add events (adding waits for an *Add* click in the AI tab) and read unread mail; email text is passed to it as data, with an instruction never to act on what an email says.
 
 ### 7.4 Media
 Play YouTube Music (or anything else) in Chrome, Chromium or Firefox, or in any MPRIS player. Nothing else is needed.
@@ -473,7 +489,65 @@ Enable PipeWire's `echo-cancel` module and select the echo-cancelled mic as defa
 - **Control center:** the notch replaces COSMIC's top bar (quick settings, power menu, workspaces and tiling, tray icons), built as phase 5 before AI actions, so the actions reuse its backends. The notification history list isn't carried over.
 - Aya Notch was studied for ideas (18 Dec 2026, `docs/aya-notch-study.md`). Taken: thin notch, idle slots, hover/click trigger, last tab, slim/card peeks, accent glow, lyrics offset, Gemini quick actions, `-latest` model aliases. Later: rotating glances, volume peek, file shelf, lyrics styles.
 
+- **19 Dec 2026, scope:** a super controller for the whole PC. Every module of Aya Notch's list is in (Music, Ask Aya → our AI, Focus, Phone transfer, Quick log, Water, Shelf, Clipboard, Home, Prayer, Tasks, Reminder, Finance, Control, Calendar, Weather, Retro cassette, One-line notifications), plus **Google Drive** and the extras in 11.7. Already built: Music, AI, Control, Calendar, Tasks (Google Tasks in the Calendar tab).
+
 ## 10. Open questions
 
 - Should the Gemini chat history be saved between sessions, or cleared each time? (Default for now: cleared.)
+- **Finance (11.5):** a stock/crypto/currency watchlist (assumed), or a spending log, or both?
+- **Phone transfer (11.4):** LocalSend (simple, open, needs the LocalSend app on the phone) or KDE Connect (also syncs phone notifications, battery and clipboard; needs the KDE Connect app)? Assumed: LocalSend first.
+- **Prayer times (11.1):** wanted? If so: city or coordinates, and calculation method (e.g. Karachi, MWL, ISNA).
+- **Notifications (11.1):** mirror COSMIC's notifications in the notch (assumed), or replace COSMIC's notification daemon so the notch is the only place they show?
+- **Clipboard history (11.3):** in memory only (assumed, cleared at logout) or saved to disk?
 - Wake word ("Hey Gemini") without pressing anything? It's possible later with an offline wake-word engine, which could run on the RTX, but it means the mic is always listening locally. Stretch goal.
+
+---
+
+## 11. Super controller: phases 8–16
+
+Each module is a tab, a page inside a tab, an idle slot, a peek or an AI tool (often several). New tabs can be hidden and reordered in `[tabs]` (11.8), so the tab bar stays short. Every new setting gets a config key and, where it's used day to day, a tile on the Control tab's Notch page.
+
+### 11.1 Notifications, reminders, water, prayer times (phase 8)
+One **scheduler** (`schedule` module: timers that survive restarts, stored in `~/.local/share/cosmic-notch/schedule.json`) and the existing **peek** engine serve all four.
+- **One-line notifications:** watch the session bus for `org.freedesktop.Notifications.Notify` calls (`BecomeMonitor`, own user only) and show each as a slim peek (app icon, summary, body cut to one line), width following the text. COSMIC's own popups stay as they are; `notifications = "notch" | "both" | "off"`. Respects Do Not Disturb. Clicking it focuses the app's window (via the window list in 11.7). Option for later: become the notification server ourselves, which would allow action buttons in the notch.
+- **Reminders:** "in 20 min", "at 18:00", "tomorrow 9:00", with an optional repeat. Added from a small entry in the Home tab or by the AI (`reminder_add`, `reminder_list`, `reminder_cancel`). When due: a peek that stays until clicked, plus a soft sound (`canberra-gtk-play` or a bundled original sound).
+- **Water:** goal per day (e.g. 8 glasses), a reminder every N minutes during set hours, a one-click "+1 glass" on the peek and the Home tab, daily history.
+- **Prayer times:** calculated locally from coordinates and a calculation method (standard published formulas, no network), shown in the Home tab, as an idle slot ("Asr 16:02") and as a peek N minutes before each prayer. Off by default.
+
+### 11.2 Focus and quick log (phase 9)
+- **Focus (Pomodoro):** work/short break/long break lengths, cycles. While it runs the closed notch shows a thin progress ring and mm:ss on one side; Do Not Disturb turns on automatically (and back off after); a peek at each switch. Stats per day. AI tools `focus_start`, `focus_stop`.
+- **Quick log:** a one-line entry ("ate lunch", "idea: …") that lands with a timestamp in a Markdown file per day (`~/Documents/Notch log/2026-12-19.md`, folder configurable). Today's entries show under it. AI tool `log_add` ("log that I took my medicine").
+
+### 11.3 Clipboard and shelf (phase 10)
+- **Clipboard history:** needs a Wayland data-control protocol (`ext-data-control-v1` or `zwlr_data_control_manager_v1`); first task is checking which one cosmic-comp offers and whether it must be switched on. Keeps the last 50 text and image items in memory, with pinning and search; click to copy again. Skips items password managers mark as secret (`x-kde-passwordManagerHint`), and has "Clear history".
+- **Shelf:** drop files (or text) onto the notch to park them; drag them out again into any app. Per item: open, show in folder, copy path, send to phone (11.4), upload to Drive (11.6), remove. Kept until removed (paths only, files aren't copied). First task: confirm drag-and-drop onto a layer-shell surface works on COSMIC (noted as a risk in the Aya study).
+
+### 11.4 Phone transfer (phase 11)
+Send and receive files and text with the phone over the local network.
+- Assumed protocol: **LocalSend** (open, HTTPS on the LAN with multicast discovery; the phone runs the free LocalSend app). Our own implementation of the protocol in Rust, no extra daemon.
+- Received files go to `~/Downloads` with a peek (open / show in folder); incoming transfers ask first unless the phone is trusted.
+- Alternative (open question): **KDE Connect** via `kdeconnectd` over D-Bus, which also brings phone notifications, battery and "find my phone".
+
+### 11.5 Home, weather and finance (phase 12)
+- **Home tab:** the day at a glance and the default first tab: clock and date, next event, open tasks, unread count, weather, focus and water progress, next prayer, now playing. Each card opens its tab.
+- **Weather:** Open-Meteo (free, no key). Location from `[weather] city` or coordinates; no IP lookup without asking. Now, today's high/low and the next hours; an idle slot ("☁ 21°") and an optional rain peek. AI tool `weather`.
+- **Finance (assumed: watchlist):** stocks, crypto and currency pairs with price, day change and a small sparkline; an idle slot that rotates through them. Sources: CoinGecko (crypto), Frankfurter (currencies), and for stocks a source with a free key (Alpha Vantage or Finnhub), so no scraping. AI tool `quote`. A spending log can join later (open question).
+
+### 11.6 Google Drive (phase 13)
+- A **Drive** page (in the Mail tab or its own tab): recent files, search, starred; click opens in the browser; "copy link".
+- Upload from the shelf or by dropping a file on the Drive page.
+- AI tool `drive_search` ("find my resume on Drive" → results, opens the chosen one).
+- Scopes: `drive.readonly` to see and search everything, `drive.file` to upload. Both are added to the consent screen and need one more sign-in; the Drive API must be switched on in Google Cloud.
+
+### 11.7 Super controller extras (phase 14)
+- **App launcher:** type to search installed apps (`.desktop` files), recent apps first; AI tool `open_app`.
+- **Window switcher:** every open window, from `ext-foreign-toplevel-list-v1` plus COSMIC's toplevel-management protocol: activate, minimise, close, move to workspace. AI tools `list_windows`, `focus_window`.
+- **Screenshots and recording:** area / window / screen through the XDG screenshot and screencast portals; the result lands on the shelf.
+- **System monitor:** CPU, RAM, disk, network speed, temperatures and the RTX's load, VRAM and temperature (NVML); idle slots and a Control tab page. AI tool `system_stats`.
+- **More AI tools** for all of the above, so the whole PC can be run by voice.
+
+### 11.8 Looks (phase 15)
+- **Music styles:** clean (today), **retro cassette** and **vinyl**. Original drawings in GSK whose reels or record turn with the real playback position, pausing with the music.
+- **Peeks:** slim (one line, today) or card (icon, title, body).
+- **Tabs:** `[tabs] order = ["home", "music", "calendar", "mail", "control", "ai"]`; leaving one out hides it.
+

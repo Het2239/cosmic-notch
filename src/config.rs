@@ -15,6 +15,27 @@ pub struct Config {
     pub media: MediaConfig,
     pub gemini: GeminiConfig,
     pub desktop: DesktopConfig,
+    pub google: GoogleConfig,
+}
+
+/// Calendar and Gmail (plan.md 4.8, 4.9). Sign-in lives in the keyring.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GoogleConfig {
+    /// Minutes between calendar checks.
+    pub calendar_poll_min: u32,
+    /// Minutes between inbox checks.
+    pub gmail_poll_min: u32,
+    /// Peek in the closed notch this many minutes before a meeting; 0 = never.
+    pub meeting_peek_min: u32,
+    /// Peek in the closed notch when new mail arrives.
+    pub mail_peeks: bool,
+}
+
+impl Default for GoogleConfig {
+    fn default() -> Self {
+        Self { calendar_poll_min: 5, gmail_poll_min: 2, meeting_peek_min: 5, mail_peeks: true }
+    }
 }
 
 /// How the notch fits the desktop now that it replaces COSMIC's top panel.
@@ -209,8 +230,14 @@ mic_mode = "auto"         # auto | full (talk over it to interrupt) | half (mic 
 hide_cosmic_panel = true  # the notch replaces COSMIC's top panel; false puts the panel back
 reserve_top = true        # keep windows below the closed notch; false lets them use the full screen
 
-# More settings ([google]) arrive in a later phase. The API key is never
-# stored here: the notch asks for it and keeps it in the system keyring.
+[google]                  # sign in from the Calendar tab, or: cosmic-notch google-login
+calendar_poll_min = 5     # minutes between calendar checks
+gmail_poll_min = 2        # minutes between inbox checks
+meeting_peek_min = 5      # show the next meeting in the closed notch this long before; 0 = never
+mail_peeks = true         # show new mail in the closed notch
+
+# The Gemini API key and the Google sign-in are never stored here: they
+# live in the system keyring.
 "#;
 
 pub fn dir() -> PathBuf {

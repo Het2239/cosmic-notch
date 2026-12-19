@@ -17,6 +17,7 @@ use super::views::expanded::ExpandedView;
 use super::views::idle::IdleView;
 use super::views::control::ControlView;
 use super::views::gemini::GeminiView;
+use super::views::google::{self as gviews, GoogleViews};
 use super::views::media::MediaView;
 use crate::config::{self, Config, NotchColor, OpenOn, Slot, Style};
 use crate::gemini::Context;
@@ -41,6 +42,12 @@ const GLOW_SPEED: f32 = 140.0;
 
 /// Spring speed-up for `fast_animations`.
 const FAST: f32 = 2.0;
+/// How long a peek stays in the closed notch.
+const MEETING_PEEK_S: u64 = 8;
+const MAIL_PEEK_S: u64 = 6;
+/// Opening the Calendar or Mail tab checks again, at most this often.
+const TAB_REFRESH: Duration = Duration::from_secs(60);
+
 /// How often the open Music tab updates its seek bar and lyrics.
 const MEDIA_TICK_MS: u64 = 250;
 
@@ -103,6 +110,17 @@ pub struct Notch {
     media: MediaView,
     gemini: Rc<GeminiView>,
     control: Rc<ControlView>,
+    /// The Calendar and Mail tabs.
+    google: Rc<GoogleViews>,
+    google_cmd: tokio::sync::mpsc::UnboundedSender<crate::google::Command>,
+    /// The peek showing in the closed notch: the tab it belongs to.
+    peek_tab: Cell<Option<&'static str>>,
+    peek_timer: RefCell<Option<glib::SourceId>>,
+    /// Meetings already announced (id and start).
+    peeked: RefCell<std::collections::HashSet<String>>,
+    /// Unread mail already seen (None until the first check).
+    seen_mail: RefCell<Option<std::collections::HashSet<String>>>,
+    last_google_refresh: Cell<Option<std::time::Instant>>,
     /// The AI's functions; kept up to date with what the notch sees.
     tools: Tools,
     css: gtk::CssProvider,
@@ -186,6 +204,15 @@ impl Notch {
         let (ws_rx, ws_cmd) = crate::system::workspaces::start();
         let (tray_rx, tray_cmd) = crate::system::tray::start();
         let tools = Tools::new(sys_cmd.clone(), media_cmd.clone(), ws_cmd.clone());
+        // Google: Calendar and Mail tabs, peeks, and the AI's calendar and mail tools.
+        let google_account = crate::google::Google::default();
+        let (google_rx, google_cmd) = crate::google::start(
+            google_account.clone(),
+            Duration::from_secs(u64::from(cfg.google.calendar_poll_min.max(1)) * 60),
+            Duration::from_secs(u64::from(cfg.google.gmail_poll_min.max(1)) * 60),
+        );
+        let (confirm_tx, confirm_rx) = async_channel::unbounded();
+        tools.set_google(google_account, confirm_tx);
 
         // The Gemini view needs the notch (for context and resizing), which
         // doesn't exist yet: it gets a handle that is filled in below.
@@ -231,9 +258,29 @@ impl Notch {
             )
         };
 
+        let google = {
+            let (m1, m2) = (me.clone(), me.clone());
+            GoogleViews::new(
+                google_cmd.clone(),
+                move || {
+                    if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
+                        n.retarget();
+                    }
+                },
+                move || {
+                    if let Some(n) = m2.get().and_then(|w| w.upgrade()) {
+                        n.open_gemini();
+                        n.gemini.prompt("Summarise my unread email: who it's from and what needs my attention.");
+                    }
+                },
+            )
+        };
+
         let idle = IdleView::new();
         let expanded = ExpandedView::new(&[
             ("music", "Music", media.root.clone().upcast()),
+            ("calendar", "Calendar", google.calendar.clone().upcast()),
+            ("mail", "Mail", google.mail.clone().upcast()),
             ("control", "Control", control.root.clone().upcast()),
             ("gemini", AI_TAB_TITLE, gemini.root.clone().upcast()),
         ]);
@@ -257,6 +304,13 @@ impl Notch {
             media,
             gemini,
             control,
+            google,
+            google_cmd,
+            peek_tab: Cell::new(None),
+            peek_timer: RefCell::new(None),
+            peeked: RefCell::default(),
+            seen_mail: RefCell::new(None),
+            last_google_refresh: Cell::new(None),
             tools,
             css,
             tint_css,
@@ -301,6 +355,7 @@ impl Notch {
                 if n.on_gemini_tab() {
                     n.gemini.focus();
                 }
+                n.refresh_google_tab();
             }
         });
         // Gemini stays open until Esc or a click elsewhere (focus moves away).
@@ -334,6 +389,34 @@ impl Notch {
                 n.workspaces.replace(st);
                 n.show_workspaces();
             }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(u) = google_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.on_google(u);
+            }
+        });
+        // The AI wants to add an event: ask in its tab.
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(c) = confirm_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                if !(n.state.get() == State::Expanded && n.on_gemini_tab()) {
+                    n.open_gemini();
+                }
+                n.gemini.confirm(c);
+            }
+        });
+        // Meeting peeks and the agenda's "in 5 min" follow the clock.
+        let weak = Rc::downgrade(&n);
+        glib::timeout_add_seconds_local(30, move || {
+            let Some(n) = weak.upgrade() else { return glib::ControlFlow::Break };
+            n.check_meeting_peek();
+            if n.state.get() == State::Expanded && n.expanded.current_tab().as_deref() == Some("calendar") {
+                n.google.render_calendar();
+            }
+            glib::ControlFlow::Continue
         });
         let weak = Rc::downgrade(&n);
         glib::spawn_future_local(async move {
@@ -373,6 +456,25 @@ impl Notch {
                     }
                 }
             });
+            // COSMIC_NOTCH_DEBUG_GOOGLE=1 fills Calendar and Mail with made-up data.
+            if std::env::var_os("COSMIC_NOTCH_DEBUG_GOOGLE").is_some() {
+                let weak = Rc::downgrade(&n);
+                glib::timeout_add_local_once(Duration::from_millis(1000), move || {
+                    if let Some(n) = weak.upgrade() {
+                        n.google.show_sample();
+                    }
+                });
+            }
+            // COSMIC_NOTCH_DEBUG_PEEK=<text> shows a peek instead.
+            if let Some(text) = std::env::var_os("COSMIC_NOTCH_DEBUG_PEEK") {
+                let weak = Rc::downgrade(&n);
+                let text = text.to_string_lossy().into_owned();
+                glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                    if let Some(n) = weak.upgrade() {
+                        n.peek("x-office-calendar-symbolic", &text, "calendar", 10);
+                    }
+                });
+            }
             if let Some(png) = std::env::var_os("COSMIC_NOTCH_DEBUG_PNG") {
                 let weak = Rc::downgrade(&n);
                 glib::timeout_add_local_once(Duration::from_millis(3000), move || {
@@ -497,6 +599,7 @@ impl Notch {
     fn apply_theme(&self, t: Theme) {
         self.css.load_from_string(&theme::css(&t));
         self.idle.borrow_mut().refresh(t.military_time);
+        self.google.set_military_time(t.military_time);
         self.theme.replace(t);
         self.update_fill();
     }
@@ -883,6 +986,12 @@ impl Notch {
         if !self.cfg.borrow().notch.remember_tab {
             self.expanded.show_first_tab();
         }
+        // Opening during a peek goes to what it was about.
+        if let Some(tab) = self.peek_tab.take() {
+            self.expanded.show_tab(tab);
+            cancel(&self.peek_timer);
+            self.idle.borrow_mut().set_peek(None);
+        }
         // OnDemand: Esc works once the notch has keyboard focus (e.g. after
         // a click in it); it never steals focus just from hovering.
         self.window.set_keyboard_mode(KeyboardMode::OnDemand);
@@ -892,6 +1001,7 @@ impl Notch {
         self.update_fill();
         self.update_glow();
         self.retarget();
+        self.refresh_google_tab();
     }
 
     fn collapse(self: &Rc<Self>) {
@@ -992,6 +1102,103 @@ impl Notch {
 }
 
 impl Notch {
+    fn on_google(self: &Rc<Self>, u: crate::google::Update) {
+        use crate::google::Update;
+        match u {
+            Update::Account(st) => {
+                eprintln!("[cosmic-notch] Google: {st:?}");
+                self.google.set_account(st);
+            }
+            Update::Calendar(events) => {
+                self.google.set_events(events);
+                self.check_meeting_peek();
+            }
+            Update::Tasks(t) => self.google.set_tasks(t),
+            Update::Inbox(inbox) => {
+                self.mail_peek(&inbox);
+                self.google.set_inbox(inbox);
+            }
+            Update::Error(e) => {
+                eprintln!("[cosmic-notch] Google: {e}");
+                self.google.set_error(&e);
+            }
+        }
+    }
+
+    /// Opening Calendar or Mail checks for news (not on every switch).
+    fn refresh_google_tab(&self) {
+        let tab = self.expanded.current_tab();
+        if self.state.get() != State::Expanded || !matches!(tab.as_deref(), Some("calendar" | "mail")) || !self.google.signed_in() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.last_google_refresh.get().is_some_and(|t| now.duration_since(t) < TAB_REFRESH) {
+            return;
+        }
+        self.last_google_refresh.set(Some(now));
+        let _ = self.google_cmd.send(crate::google::Command::Refresh);
+    }
+
+    /// "Standup in 5 min" shortly before a meeting.
+    fn check_meeting_peek(self: &Rc<Self>) {
+        let lead = i64::from(self.cfg.borrow().google.meeting_peek_min) * 60;
+        if lead == 0 {
+            return;
+        }
+        let now = glib::DateTime::now_local().map_or(0, |d| d.to_unix());
+        let due = self
+            .google
+            .events()
+            .iter()
+            .find(|e| !e.all_day && e.start >= now - 60 && e.start - now <= lead && !self.peeked.borrow().contains(&format!("{}@{}", e.id, e.start)))
+            .cloned();
+        if let Some(e) = due {
+            self.peeked.borrow_mut().insert(format!("{}@{}", e.id, e.start));
+            let when = if e.start <= now { "now".to_owned() } else { gviews::relative(e.start - now) };
+            self.peek("x-office-calendar-symbolic", &format!("{} · {when}", e.title), "calendar", MEETING_PEEK_S);
+        }
+    }
+
+    /// New unread mail since the last check.
+    fn mail_peek(self: &Rc<Self>, inbox: &crate::google::gmail::Inbox) {
+        let ids: std::collections::HashSet<String> = inbox.latest.iter().map(|m| m.id.clone()).collect();
+        let Some(seen) = self.seen_mail.replace(Some(ids.clone())) else { return }; // first check: nothing is new
+        let fresh: Vec<_> = inbox.latest.iter().filter(|m| !seen.contains(&m.id)).collect();
+        let mut keep = seen;
+        keep.extend(ids);
+        self.seen_mail.replace(Some(keep));
+        let Some(m) = fresh.first() else { return };
+        if !self.cfg.borrow().google.mail_peeks {
+            return;
+        }
+        let text = if fresh.len() > 1 {
+            format!("{} new emails · {}: {}", fresh.len(), m.from, m.subject)
+        } else {
+            format!("{}: {}", m.from, m.subject)
+        };
+        self.peek("mail-unread-symbolic", &text, "mail", MAIL_PEEK_S);
+    }
+
+    /// Shows a short message in the closed notch; opening it goes to `tab`.
+    fn peek(self: &Rc<Self>, icon: &str, text: &str, tab: &'static str, secs: u64) {
+        if self.state.get() == State::Expanded {
+            return; // the open notch shows it anyway
+        }
+        self.idle.borrow_mut().set_peek(Some((icon, text)));
+        self.peek_tab.set(Some(tab));
+        self.retarget();
+        cancel(&self.peek_timer);
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(Duration::from_secs(secs), move || {
+            let Some(n) = weak.upgrade() else { return };
+            n.peek_timer.replace(None);
+            n.peek_tab.set(None);
+            n.idle.borrow_mut().set_peek(None);
+            n.retarget();
+        });
+        self.peek_timer.replace(Some(id));
+    }
+
     fn on_gemini_tab(&self) -> bool {
         self.expanded.current_tab().as_deref() == Some("gemini")
     }
