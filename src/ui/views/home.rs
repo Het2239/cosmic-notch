@@ -1,5 +1,5 @@
-//! The Home tab (plan.md 11.1, 11.5): reminders, water, prayer times and
-//! the latest notifications. Phase 12 adds the day-at-a-glance cards.
+//! The Home tab (plan.md 11.1, 11.5): the day and the weather, reminders,
+//! water and the latest notifications. Phase 12 adds the day-at-a-glance cards.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 
 use crate::notify::{Image, Notification};
-use crate::prayer;
+use crate::weather::Weather;
 use crate::schedule::{self, Store};
 
 /// Notifications kept in the list.
@@ -29,8 +29,12 @@ pub struct HomeView {
     water_bar: gtk::LevelBar,
     goal: Cell<u32>,
 
-    prayer_box: gtk::Box,
-    prayer_grid: gtk::Box,
+    day: gtk::Label,
+    weather_icon: gtk::Image,
+    weather_temp: gtk::Label,
+    weather_text: gtk::Label,
+    weather_box: gtk::Box,
+    city_entry: gtk::Entry,
 
     notes: gtk::Box,
     notes_empty: gtk::Label,
@@ -39,9 +43,40 @@ pub struct HomeView {
 
 impl HomeView {
     pub fn new(store: Store, on_resize: impl Fn() + 'static) -> Rc<Self> {
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
 
-        // ---- left: reminders, water, prayer ----
+        // ---- header: the day, and the weather
+        let day = gtk::Label::new(None);
+        day.add_css_class("home-day");
+        day.set_xalign(0.0);
+        day.set_hexpand(true);
+        let weather_icon = gtk::Image::new();
+        weather_icon.set_pixel_size(26);
+        weather_icon.add_css_class("home-weather-icon");
+        let weather_temp = gtk::Label::new(None);
+        weather_temp.add_css_class("home-temp");
+        let weather_text = gtk::Label::new(None);
+        weather_text.add_css_class("gc-sub");
+        weather_text.set_xalign(0.0);
+        let weather_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        weather_box.append(&weather_icon);
+        weather_box.append(&weather_temp);
+        weather_box.append(&weather_text);
+        weather_box.set_visible(false);
+        let city_entry = gtk::Entry::new();
+        city_entry.add_css_class("notch-entry");
+        city_entry.set_placeholder_text(Some("Your city, for the weather"));
+        city_entry.set_width_chars(18);
+        city_entry.set_visible(false);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        header.append(&day);
+        header.append(&weather_box);
+        header.append(&city_entry);
+        root.append(&header);
+
+        let columns = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+
+        // ---- left: reminders, water ----
         let left = gtk::Box::new(gtk::Orientation::Vertical, 8);
         left.set_hexpand(true);
         left.set_size_request(290, -1);
@@ -80,13 +115,6 @@ impl HomeView {
         water_row.append(&plus);
         left.append(&water_row);
 
-        let prayer_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        prayer_box.append(&heading("Prayer times"));
-        let prayer_grid = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        prayer_grid.set_homogeneous(true);
-        prayer_box.append(&prayer_grid);
-        prayer_box.set_visible(false);
-        left.append(&prayer_box);
 
         // ---- right: notifications ----
         let right = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -113,8 +141,9 @@ impl HomeView {
         scroll.set_child(Some(&notes));
         right.append(&scroll);
 
-        root.append(&left);
-        root.append(&right);
+        columns.append(&left);
+        columns.append(&right);
+        root.append(&columns);
 
         let v = Rc::new(Self {
             root,
@@ -127,8 +156,12 @@ impl HomeView {
             water_label,
             water_bar,
             goal: Cell::new(8),
-            prayer_box,
-            prayer_grid,
+            day,
+            weather_icon,
+            weather_temp,
+            weather_text,
+            weather_box,
+            city_entry,
             notes,
             notes_empty,
             history: RefCell::default(),
@@ -147,6 +180,16 @@ impl HomeView {
                 _ => v.hint.set_visible(true),
             }
             (v.on_resize)();
+        });
+        // The city goes into the config, which the notch reloads.
+        v.city_entry.connect_activate(|e| {
+            let city = e.text().trim().to_owned();
+            if city.is_empty() {
+                return;
+            }
+            if let Err(err) = crate::config::set("weather", "city", &toml::Value::String(city).to_string()) {
+                eprintln!("[cosmic-notch] {err}");
+            }
         });
         let store = v.store.clone();
         plus.connect_clicked(move |_| {
@@ -172,7 +215,7 @@ impl HomeView {
 
     /// The Home tab is open and may want the keyboard.
     pub fn is_typing(&self) -> bool {
-        self.entry.has_focus() && !self.entry.text().is_empty()
+        (self.entry.has_focus() && !self.entry.text().is_empty()) || self.city_entry.has_focus()
     }
 
     pub fn set_military_time(&self, mil: bool) {
@@ -188,6 +231,8 @@ impl HomeView {
 
     /// Reminders and water after a change (or as the clock moves).
     pub fn refresh(&self) {
+        let day = glib::DateTime::now_local().ok().and_then(|d| d.format("%A %-d %B").ok());
+        self.day.set_label(&day.map(|s| s.to_string()).unwrap_or_default());
         while let Some(c) = self.reminders.first_child() {
             self.reminders.remove(&c);
         }
@@ -243,33 +288,30 @@ impl HomeView {
         self.water_label.set_tooltip_text(Some(if n >= goal { "Goal reached today" } else { "Glasses today" }));
     }
 
-    /// Today's times and which one is next (`None` hides the card).
-    pub fn set_prayer(&self, times: Option<(&prayer::Times, Option<usize>)>) {
-        let Some((t, next)) = times else {
-            self.prayer_box.set_visible(false);
-            return;
-        };
-        self.prayer_box.set_visible(true);
-        while let Some(c) = self.prayer_grid.first_child() {
-            self.prayer_grid.remove(&c);
-        }
-        for (i, name) in prayer::NAMES.iter().enumerate() {
-            if i == 1 {
-                continue; // sunrise isn't a prayer
+    /// The weather, or `Err(note)` when it needs the city.
+    pub fn set_weather(&self, w: Result<&Weather, &str>) {
+        match w {
+            Ok(w) => {
+                self.city_entry.set_visible(false);
+                self.weather_box.set_visible(true);
+                self.weather_icon.set_icon_name(Some(&w.icon()));
+                self.weather_temp.set_label(&w.temp_text());
+                let mut t = format!("{} · {:.0}° / {:.0}°", w.describe(), w.high, w.low);
+                if let Some(r) = w.rain_chance.filter(|r| *r >= 30) {
+                    t.push_str(&format!(" · rain {r}%"));
+                }
+                t.push_str(&format!("\n{}", w.place));
+                self.weather_text.set_label(&t);
             }
-            let cell = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            cell.add_css_class("home-prayer");
-            if next == Some(i) {
-                cell.add_css_class("next");
+            Err(note) => {
+                self.weather_box.set_visible(false);
+                self.city_entry.set_visible(true);
+                self.city_entry.set_tooltip_text((!note.is_empty()).then_some(note));
+                if !note.is_empty() {
+                    self.city_entry.set_text("");
+                    self.city_entry.set_placeholder_text(Some(note));
+                }
             }
-            let n = gtk::Label::new(Some(name));
-            n.add_css_class("gc-time-end");
-            let time = t.0[i].map_or("—".to_owned(), |h| prayer::clock(h, self.military.get()));
-            let tl = gtk::Label::new(Some(&time));
-            tl.add_css_class("gc-time");
-            cell.append(&n);
-            cell.append(&tl);
-            self.prayer_grid.append(&cell);
         }
         (self.on_resize)();
     }

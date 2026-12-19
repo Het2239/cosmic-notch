@@ -54,6 +54,14 @@ pub struct IdleView {
     peek_label: gtk::Label,
     /// Characters of the peek showing, if any.
     peeking: Option<usize>,
+    /// "21° Cloudy" for `weather` slots.
+    weather: String,
+    /// The focus timer: a ring and mm:ss in place of the right side.
+    focus: gtk::Box,
+    focus_ring: gtk::DrawingArea,
+    focus_label: gtk::Label,
+    focus_progress: Rc<std::cell::Cell<f64>>,
+    focus_on: bool,
 }
 
 impl IdleView {
@@ -79,6 +87,32 @@ impl IdleView {
         peek_label.add_css_class("notch-peek");
         peek_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         peek_label.set_max_width_chars(60);
+        let focus_progress = Rc::new(std::cell::Cell::new(0.0f64));
+        let focus_ring = gtk::DrawingArea::new();
+        focus_ring.set_content_width(14);
+        focus_ring.set_content_height(14);
+        focus_ring.add_css_class("focus-ring");
+        let p = focus_progress.clone();
+        focus_ring.set_draw_func(move |w, cr, width, height| {
+            let c = w.color();
+            let (cx, cy) = (width as f64 / 2.0, height as f64 / 2.0);
+            let r = cx.min(cy) - 1.5;
+            cr.set_line_width(2.5);
+            cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, 0.25);
+            cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+            cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, 1.0);
+            let start = -std::f64::consts::FRAC_PI_2;
+            cr.arc(cx, cy, r, start, start + std::f64::consts::TAU * p.get().clamp(0.0, 1.0));
+            let _ = cr.stroke();
+        });
+        let focus_label = gtk::Label::new(None);
+        focus_label.add_css_class("focus-mini");
+        let focus = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        focus.set_valign(gtk::Align::Center);
+        focus.set_margin_end(14);
+        focus.append(&focus_ring);
+        focus.append(&focus_label);
         let peek = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         peek.set_valign(gtk::Align::Center);
         peek.append(&peek_icon);
@@ -88,6 +122,12 @@ impl IdleView {
             peek_icon,
             peek_label,
             peeking: None,
+            weather: String::new(),
+            focus,
+            focus_ring,
+            focus_label,
+            focus_progress,
+            focus_on: false,
             root,
             left: SlotView::new(),
             right: SlotView::new(),
@@ -125,6 +165,37 @@ impl IdleView {
     pub fn apply_status(&self, u: &Update) {
         self.left.status.apply(u);
         self.right.status.apply(u);
+    }
+
+    /// The focus timer, or `None` when it's stopped.
+    pub fn set_focus(&mut self, f: Option<(f64, &str, bool)>) {
+        let on = f.is_some();
+        if let Some((progress, text, on_break)) = f {
+            self.focus_progress.set(progress);
+            self.focus_label.set_label(text);
+            if on_break {
+                self.focus_ring.add_css_class("break");
+            } else {
+                self.focus_ring.remove_css_class("break");
+            }
+            self.focus_ring.queue_draw();
+        }
+        if self.focus_on != on {
+            self.focus_on = on;
+            self.layout();
+        }
+    }
+
+    /// The weather for `weather` slots.
+    pub fn set_weather(&mut self, text: String) {
+        self.weather = text;
+        let (l, r) = self.slots;
+        if l == Slot::Weather {
+            self.left.label.set_label(&self.weather);
+        }
+        if r == Slot::Weather {
+            self.right.label.set_label(&self.weather);
+        }
     }
 
     /// The workspaces of the notch's monitor, for `workspaces` slots.
@@ -172,12 +243,21 @@ impl IdleView {
             l.set_margin_start(0);
             r.set_margin_end(0);
             self.root.set_start_widget(Some(&self.thumb));
-            self.root.set_end_widget(Some(&self.bars));
+            self.root.set_end_widget(Some(if self.focus_on { self.focus.upcast_ref::<gtk::Widget>() } else { self.bars.upcast_ref() }));
             match (left, right) {
                 (Slot::Empty, Slot::Empty) => {}
                 (Slot::Empty, _) => self.root.set_center_widget(Some(r)),
                 _ => self.root.set_center_widget(Some(l)),
             }
+            return;
+        }
+        // The focus timer takes the right side.
+        if self.focus_on {
+            l.set_margin_start(if left == Slot::Empty { 0 } else { 16 });
+            if left != Slot::Empty {
+                self.root.set_start_widget(Some(l));
+            }
+            self.root.set_end_widget(Some(&self.focus));
             return;
         }
         // One slot alone sits in the middle; two sit at the ends.
@@ -202,6 +282,9 @@ impl IdleView {
         }
         let (left, right) = self.slots;
         let (lw, rw) = (self.slot_width(left), self.slot_width(right));
+        if self.focus_on && !self.media {
+            return (lw + 80.0 + 70.0).max(220.0);
+        }
         if self.media {
             // Only one slot shows, between the cover and the bars.
             let shown = if left == Slot::Empty { rw } else { lw };
@@ -220,6 +303,7 @@ impl IdleView {
             Slot::Empty => 0.0,
             Slot::Workspaces => self.left.dots.count().max(1) as f32 * 12.0 + 12.0,
             Slot::Status => 110.0,
+            Slot::Weather => (self.weather.chars().count() as f32 * 7.5).max(40.0),
             _ => 70.0,
         }
     }
@@ -246,6 +330,7 @@ impl IdleView {
             Slot::Clock if military_time => fmt("%H:%M"),
             Slot::Clock => fmt("%-I:%M %p"),
             Slot::Date => fmt("%a %-d %b"),
+            Slot::Weather => self.weather.clone(),
             Slot::Cpu => self.cpu.sample().map_or_else(String::new, |p| format!("CPU {p:.0}%")),
             Slot::Ram => ram_percent().map_or_else(String::new, |p| format!("RAM {p:.0}%")),
         }

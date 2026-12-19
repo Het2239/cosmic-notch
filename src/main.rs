@@ -4,18 +4,20 @@
 mod audio;
 mod config;
 mod dbus;
+mod focus;
 mod gemini;
 mod google;
 mod lyrics;
 mod media;
 mod notify;
-mod prayer;
+mod quicklog;
 mod runtime;
 mod schedule;
 mod secrets;
 mod system;
 mod tools;
 mod ui;
+mod weather;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -114,6 +116,30 @@ fn main() -> glib::ExitCode {
             }
         }
         glib::ExitCode::SUCCESS
+    });
+    // Ctrl+C or a kill quits normally, so shutdown below still runs.
+    let (quit_tx, quit_rx) = async_channel::bounded::<()>(1);
+    runtime::handle().spawn(async move {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut int), Ok(mut term)) = (signal(SignalKind::interrupt()), signal(SignalKind::terminate())) else { return };
+        tokio::select! {
+            _ = int.recv() => {}
+            _ = term.recv() => {}
+        }
+        let _ = quit_tx.send(()).await;
+    });
+    let quitting = app.clone();
+    glib::spawn_future_local(async move {
+        if quit_rx.recv().await.is_ok() {
+            quitting.quit();
+        }
+    });
+    app.connect_shutdown(|_| {
+        NOTCH.with(|n| {
+            if let Some(n) = n.borrow().as_ref() {
+                n.shutdown();
+            }
+        });
     });
     app.run()
 }

@@ -19,12 +19,17 @@ pub struct Reminder {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 struct Saved {
     next_id: u64,
     reminders: Vec<Reminder>,
     /// "2026-12-19" and the glasses drunk that day.
     water_day: String,
     water: u32,
+    /// Focus rounds and focused seconds on `focus_day`.
+    focus_day: String,
+    focus_rounds: u32,
+    focus_secs: i64,
 }
 
 struct Inner {
@@ -131,6 +136,26 @@ impl Store {
             });
             due
         })
+    }
+
+    /// Focus done today: (rounds, seconds).
+    pub fn focus_today(&self) -> (u32, i64) {
+        let day = today();
+        self.read(|s| if s.focus_day == day { (s.focus_rounds, s.focus_secs) } else { (0, 0) })
+    }
+
+    /// Counts focused time; `round` when a whole round was finished.
+    pub fn add_focus(&self, secs: i64, round: bool) {
+        let day = today();
+        self.edit(|s| {
+            if s.focus_day != day {
+                s.focus_day = day;
+                s.focus_rounds = 0;
+                s.focus_secs = 0;
+            }
+            s.focus_secs += secs.max(0);
+            s.focus_rounds += u32::from(round);
+        });
     }
 
     /// Glasses of water today.

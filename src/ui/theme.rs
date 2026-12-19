@@ -303,15 +303,27 @@ vslider {{ min-width: 64px; }}
 .notch-icon-button.armed {{ background: rgba(255,90,90,0.45); color: #fff; }}
 .gc-confirm {{ background: rgba(255,255,255,0.07); border-radius: 16px; padding: 10px 14px; margin: 2px 0 2px 24px; }}
 image.round {{ border-radius: 999px; }}
+/* Focus */
+.focus-time {{ font-size: 46px; font-weight: 800; color: #fff; font-feature-settings: "tnum"; letter-spacing: -1px; }}
+.focus-time.break {{ color: #6fe0a0; }}
+.focus-bar block {{ min-height: 6px; border-radius: 3px; border: none; box-shadow: none; }}
+.focus-bar block.empty {{ background: rgba(255,255,255,0.12); }}
+.focus-bar block.filled {{ background: {accent}; }}
+.focus-bar.break block.filled {{ background: #6fe0a0; }}
+.focus-bar trough {{ background: transparent; border: none; box-shadow: none; padding: 0; }}
+.focus-ring {{ color: {accent}; }}
+.focus-ring.break {{ color: #6fe0a0; }}
+.notch-idle label.focus-mini {{ font-size: 13px; font-weight: 700; font-feature-settings: "tnum"; }}
 /* Home */
+.home-day {{ font-size: 19px; font-weight: 800; color: #fff; }}
+.home-temp {{ font-size: 22px; font-weight: 800; color: #fff; font-feature-settings: "tnum"; }}
+.home-weather-icon {{ color: #ffd36b; }}
+.cc-weather {{ color: #ffd36b; margin-left: 6px; }}
 .home-water block {{ min-height: 8px; margin: 0 1px; border-radius: 4px; border: none; box-shadow: none; background: rgba(255,255,255,0.12); }}
 .home-water block.filled {{ background: #5bb8ff; }}
 .home-water trough {{ background: transparent; border: none; box-shadow: none; padding: 0; }}
 .notch-icon-button.home-plus {{ background: alpha(#5bb8ff, 0.25); color: #fff; }}
 .notch-icon-button.home-plus:hover {{ background: alpha(#5bb8ff, 0.45); }}
-.home-prayer {{ border-radius: 10px; padding: 4px 0; }}
-.home-prayer.next {{ background: alpha({accent}, 0.18); }}
-.home-prayer.next .gc-time {{ color: {accent}; }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{ background: rgba(255,255,255,0.2); min-width: 4px; border-radius: 4px; }}
 "#

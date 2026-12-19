@@ -18,7 +18,36 @@ pub struct Config {
     pub google: GoogleConfig,
     pub notifications: NotificationsConfig,
     pub water: WaterConfig,
-    pub prayer: PrayerConfig,
+    pub weather: WeatherConfig,
+    pub focus: FocusConfig,
+    pub log: LogConfig,
+}
+
+/// The focus timer (plan.md 11.2).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FocusConfig {
+    pub work_min: u32,
+    pub short_break_min: u32,
+    pub long_break_min: u32,
+    /// A long break after this many focus rounds.
+    pub rounds: u32,
+    pub auto_start_work: bool,
+    /// Do Not Disturb on while focusing.
+    pub auto_dnd: bool,
+}
+
+impl Default for FocusConfig {
+    fn default() -> Self {
+        Self { work_min: 25, short_break_min: 5, long_break_min: 15, rounds: 4, auto_start_work: false, auto_dnd: true }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LogConfig {
+    /// Where the daily notes go; empty = Documents/Notch log.
+    pub folder: String,
 }
 
 /// Other apps' notifications as one-line peeks (plan.md 11.1).
@@ -56,23 +85,23 @@ impl Default for WaterConfig {
     }
 }
 
+/// Weather (plan.md 11.5).
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct PrayerConfig {
-    pub enabled: bool,
+pub struct WeatherConfig {
+    /// e.g. "Ahmedabad"; looked up by name. Empty: the Home tab asks.
+    pub city: String,
+    /// Exact coordinates instead of the city (both 0 = use the city).
     pub latitude: f64,
     pub longitude: f64,
-    /// karachi | mwl | isna | egypt | makkah
-    pub method: String,
-    /// Asr by the Hanafi rule (later).
-    pub hanafi: bool,
-    /// Peek this many minutes before each prayer; 0 = never.
-    pub peek_min: u32,
+    pub fahrenheit: bool,
+    /// Minutes between updates.
+    pub poll_min: u32,
 }
 
-impl Default for PrayerConfig {
+impl Default for WeatherConfig {
     fn default() -> Self {
-        Self { enabled: false, latitude: 0.0, longitude: 0.0, method: "karachi".into(), hanafi: false, peek_min: 10 }
+        Self { city: String::new(), latitude: 0.0, longitude: 0.0, fahrenheit: false, poll_min: 20 }
     }
 }
 
@@ -240,6 +269,8 @@ pub enum Slot {
     Ram,
     /// Workspace dots.
     Workspaces,
+    /// "☀ 21°"
+    Weather,
     /// Network, Bluetooth, Do Not Disturb and battery.
     Status,
     Empty,
@@ -263,7 +294,7 @@ monitor = ""              # connector name, e.g. "eDP-1"; empty = let COSMIC cho
 style = "hanging"         # "hanging" (over the panel, shows the clock) or "floating" (below the panel)
 floating_gap = 6          # px between the panel and the floating pill
 idle_height = 36          # 28–48
-idle_left = "clock"       # clock | date | cpu | ram | workspaces | status | empty
+idle_left = "clock"       # clock | date | weather | cpu | ram | workspaces | status | empty
 idle_right = "status"
 open_on = "hover"         # "hover" or "click"
 hover_delay_ms = 150
@@ -306,13 +337,23 @@ remind_every_min = 0      # 0 = no reminders; e.g. 60
 from_hour = 9             # reminders only between these hours
 to_hour = 21
 
-[prayer]
-enabled = false
-latitude = 0.0            # your location, e.g. 23.0225
-longitude = 0.0           # e.g. 72.5714
-method = "karachi"        # karachi | mwl | isna | egypt | makkah
-hanafi = false            # Hanafi Asr (later in the afternoon)
-peek_min = 10             # peek this many minutes before each prayer; 0 = never
+[weather]
+city = ""                 # e.g. "Ahmedabad" (or type it in the Home tab)
+latitude = 0.0            # exact place instead of the city; 0 and 0 = use the city
+longitude = 0.0
+fahrenheit = false
+poll_min = 20
+
+[focus]
+work_min = 25
+short_break_min = 5
+long_break_min = 15
+rounds = 4                # a long break after this many focus rounds
+auto_start_work = false   # start the next round by itself after a break
+auto_dnd = true           # Do Not Disturb on while focusing
+
+[log]
+folder = ""               # quick log notes; empty = ~/Documents/Notch log
 
 # The Gemini API key and the Google sign-in are never stored here: they
 # live in the system keyring.

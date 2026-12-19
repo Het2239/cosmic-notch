@@ -43,6 +43,10 @@ struct Snapshot {
     bt: bluetooth::State,
     power: power::State,
     workspaces: Option<workspaces::Group>,
+    weather: Option<crate::weather::Weather>,
+    /// "Focus running, 12:30 left".
+    focus: Option<String>,
+    log_folder: std::path::PathBuf,
 }
 
 struct Inner {
@@ -54,6 +58,7 @@ struct Inner {
     google: OnceLock<(Google, async_channel::Sender<Confirm>)>,
     /// Reminders and water.
     schedule: OnceLock<crate::schedule::Store>,
+    focus: OnceLock<async_channel::Sender<crate::focus::Command>>,
 }
 
 /// Cheap to clone; safe to use from any thread.
@@ -79,7 +84,21 @@ impl Tools {
         media: UnboundedSender<media::Command>,
         ws: UnboundedSender<workspaces::Command>,
     ) -> Self {
-        Tools(Arc::new(Inner { snap: Mutex::default(), sys, media, ws, google: OnceLock::new(), schedule: OnceLock::new() }))
+        Tools(Arc::new(Inner { snap: Mutex::default(), sys, media, ws, google: OnceLock::new(), schedule: OnceLock::new(), focus: OnceLock::new() }))
+    }
+
+    /// Turns on the focus timer and quick log functions.
+    pub fn set_focus(&self, cmd: async_channel::Sender<crate::focus::Command>, log_folder: std::path::PathBuf) {
+        let _ = self.0.focus.set(cmd);
+        self.set_log_folder(log_folder);
+    }
+
+    pub fn set_log_folder(&self, dir: std::path::PathBuf) {
+        self.snap().log_folder = dir;
+    }
+
+    pub fn update_focus(&self, status: Option<String>) {
+        self.snap().focus = status;
     }
 
     /// Turns on reminders and water.
@@ -109,6 +128,10 @@ impl Tools {
             Update::Power(x) => s.power = x.clone(),
             Update::Error(_) => {}
         }
+    }
+
+    pub fn update_weather(&self, w: Option<&crate::weather::Weather>) {
+        self.snap().weather = w.cloned();
     }
 
     pub fn update_workspaces(&self, g: Option<&workspaces::Group>) {
@@ -143,6 +166,15 @@ impl Tools {
         match name {
             "now_playing" => Ok(("Checked what's playing".into(), Some(self.now_playing()))),
             "system_status" => Ok(("Checked the system status".into(), Some(self.status()))),
+            "weather" => {
+                let w = self.snap().weather.clone().ok_or("the weather isn't set up: the user can type their city in the notch's Home tab")?;
+                let unit = if w.fahrenheit { "°F" } else { "°C" };
+                Ok((
+                    "Checked the weather".into(),
+                    Some(json!({"place": w.place, "now": format!("{:.0}{unit}", w.temp), "conditions": w.describe(),
+                        "high": format!("{:.0}{unit}", w.high), "low": format!("{:.0}{unit}", w.low), "rain_chance_percent": w.rain_chance})),
+                ))
+            }
             "media_control" => self.media_control(&s("action"), n("position_seconds")),
             "music_search" => {
                 let q = s("query");
@@ -163,6 +195,50 @@ impl Tools {
                 Ok((format!("Opened {}", short_url(&url)), None))
             }
             "reminder_add" | "reminder_list" | "reminder_cancel" | "water_log" => self.run_schedule(name, args),
+            "focus" => {
+                use crate::focus::Command;
+                let tx = self.0.focus.get().ok_or("the focus timer isn't available")?;
+                let action = s("action");
+                let cmd = match action.as_str() {
+                    "start" => Command::Start(n("minutes").map(|m| m.round().clamp(1.0, 600.0) as u32)),
+                    "stop" => Command::Stop,
+                    "pause" | "resume" => Command::PauseResume,
+                    "skip" => Command::Skip,
+                    "status" => {
+                        let st = self.snap().focus.clone().unwrap_or_else(|| "stopped".into());
+                        return Ok(("Checked the focus timer".into(), Some(json!(st))));
+                    }
+                    other => return Err(format!("unknown action {other:?}")),
+                };
+                // Pause/resume only toggles: don't resume something paused on "pause".
+                let st = self.snap().focus.clone().unwrap_or_default();
+                if (action == "pause" && !st.contains("running")) || (action == "resume" && !st.contains("paused")) {
+                    return Ok((format!("The focus timer is already {}", if st.is_empty() { "stopped" } else if st.contains("paused") { "paused" } else { "running" }), None));
+                }
+                tx.try_send(cmd).map_err(|_| "the focus timer isn't available".to_string())?;
+                let note = match cmd {
+                    Command::Start(Some(m)) => format!("Started a {m}-minute focus round"),
+                    Command::Start(None) => "Started a focus round".into(),
+                    Command::Stop => "Stopped the focus timer".into(),
+                    Command::Skip => "Skipped to the next part".into(),
+                    _ => capitalise(&format!("{action}d the focus timer")),
+                };
+                Ok((note, None))
+            }
+            "log_add" => {
+                let text = s("text");
+                let dir = self.snap().log_folder.clone();
+                let time = crate::quicklog::add(&dir, &text)?;
+                if let Some(tx) = self.0.focus.get() {
+                    let _ = tx.try_send(crate::focus::Command::LogChanged);
+                }
+                Ok((format!("Logged at {time}: “{text}”"), None))
+            }
+            "log_today" => {
+                let dir = self.snap().log_folder.clone();
+                let list: Vec<Value> = crate::quicklog::today(&dir).into_iter().map(|(t, x)| json!({"time": t, "text": x})).collect();
+                Ok(("Read today's log".into(), Some(json!({"entries": list}))))
+            }
             "set_volume" => {
                 let mut did = Vec::new();
                 if let Some(p) = n("percent") {
@@ -546,6 +622,21 @@ pub fn declarations() -> Value {
             "required": ["url"],
         }))),
         f("lock_screen", "Lock the screen.", None),
+        f("focus", "The focus (Pomodoro) timer: start (optionally for some minutes), pause, resume, skip to the next part, stop, or status. Do Not Disturb is turned on while focusing.", Some(json!({
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["start", "pause", "resume", "skip", "stop", "status"]},
+                "minutes": {"type": "integer", "description": "Length of the focus round when starting (default from settings)."},
+            },
+            "required": ["action"],
+        }))),
+        f("log_add", "Add a one-line note to the user's quick log (a Markdown file per day, with the time).", Some(json!({
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        }))),
+        f("log_today", "Today's quick log notes.", None),
+        f("weather", "Today's weather where the user is: now, high, low, chance of rain.", None),
         f("reminder_add", "Set a reminder: the notch shows it with a sound at that time. Give at or in_minutes.", Some(json!({
             "type": "object",
             "properties": {
@@ -635,6 +726,8 @@ fn describe(name: &str) -> &'static str {
         "reminder_list" => "check your reminders",
         "reminder_cancel" => "cancel the reminder",
         "water_log" => "log the water",
+        "focus" => "use the focus timer",
+        "log_add" => "add the note",
         "calendar_create" => "add the event",
         "gmail_unread" => "check your inbox",
         "gmail_read" => "read that email",

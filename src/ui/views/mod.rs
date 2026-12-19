@@ -1,6 +1,7 @@
 pub mod bars;
 pub mod control;
 pub mod expanded;
+pub mod focus;
 pub mod gemini;
 pub mod google;
 pub mod home;

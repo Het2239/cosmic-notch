@@ -18,6 +18,7 @@ use super::views::idle::IdleView;
 use super::views::control::ControlView;
 use super::views::gemini::GeminiView;
 use super::views::google::{self as gviews, GoogleViews};
+use super::views::focus::{Action as FocusAction, FocusView};
 use super::views::home::{self as hviews, HomeView};
 use super::views::idle::{Peek, PeekImage};
 use super::views::media::MediaView;
@@ -49,8 +50,8 @@ const MEETING_PEEK_S: u64 = 8;
 const MAIL_PEEK_S: u64 = 6;
 /// Reminders stay up this long (they also play a sound).
 const REMINDER_PEEK_S: u64 = 20;
-const PRAYER_PEEK_S: u64 = 10;
 const WATER_PEEK_S: u64 = 8;
+const FOCUS_PEEK_S: u64 = 8;
 /// Peeks waiting their turn; older ones are dropped beyond this.
 const PEEK_QUEUE_MAX: usize = 6;
 const REMINDER_SOUND: &str = "/usr/share/sounds/freedesktop/stereo/complete.oga";
@@ -147,13 +148,17 @@ pub struct Notch {
     /// Unread mail already seen (None until the first check).
     seen_mail: RefCell<Option<std::collections::HashSet<String>>>,
     last_google_refresh: Cell<Option<std::time::Instant>>,
-    /// The Home tab: reminders, water, prayer times, notifications.
+    /// The Home tab: the day and weather, reminders, water, notifications.
     home: Rc<HomeView>,
     schedule: crate::schedule::Store,
     peek_queue: RefCell<std::collections::VecDeque<Queued>>,
     last_water_peek: Cell<i64>,
-    /// Prayers already announced ("2026-12-19 3").
-    prayer_peeked: RefCell<std::collections::HashSet<String>>,
+    /// The Focus tab, the timer, and whether the timer turned DND on.
+    focus_view: Rc<FocusView>,
+    focus: RefCell<crate::focus::Focus>,
+    focus_dnd: Cell<bool>,
+    /// Where the weather is for; changes refetch.
+    weather_place: tokio::sync::mpsc::UnboundedSender<crate::weather::Place>,
     /// The AI's functions; kept up to date with what the notch sees.
     tools: Tools,
     css: gtk::CssProvider,
@@ -250,6 +255,8 @@ impl Notch {
         let (schedule, schedule_rx) = crate::schedule::Store::load();
         tools.set_schedule(schedule.clone());
         let notify_rx = crate::notify::start();
+        let (weather_rx, weather_place) =
+            crate::weather::start(weather_place(&cfg.weather), Duration::from_secs(u64::from(cfg.weather.poll_min.max(5)) * 60));
 
         // The Gemini view needs the notch (for context and resizing), which
         // doesn't exist yet: it gets a handle that is filled in below.
@@ -322,12 +329,24 @@ impl Notch {
             })
         };
 
+        let focus_view = {
+            let m1 = me.clone();
+            FocusView::new(move |a| {
+                if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
+                    n.on_focus_action(a);
+                }
+            })
+        };
+        let (focus_cmd_tx, focus_cmd_rx) = async_channel::unbounded();
+        tools.set_focus(focus_cmd_tx, crate::quicklog::folder(&cfg.log.folder));
+
         let idle = IdleView::new();
         let expanded = ExpandedView::new(&[
             ("home", "Home", home.root.clone().upcast()),
             ("music", "Music", media.root.clone().upcast()),
             ("calendar", "Calendar", google.calendar.clone().upcast()),
             ("mail", "Mail", google.mail.clone().upcast()),
+            ("focus", "Focus", focus_view.root.clone().upcast()),
             ("control", "Control", control.root.clone().upcast()),
             ("gemini", AI_TAB_TITLE, gemini.root.clone().upcast()),
         ]);
@@ -362,7 +381,10 @@ impl Notch {
             schedule,
             peek_queue: RefCell::default(),
             last_water_peek: Cell::new(0),
-            prayer_peeked: RefCell::default(),
+            weather_place,
+            focus_view,
+            focus: RefCell::new(crate::focus::Focus::new(focus_settings(&cfg.focus))),
+            focus_dnd: Cell::new(false),
             tools,
             css,
             tint_css,
@@ -474,7 +496,33 @@ impl Notch {
                 n.on_notification(note);
             }
         });
-        // Reminders, water and prayer times.
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(u) = weather_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.on_weather(u);
+            }
+        });
+        // The AI starts and stops the focus timer.
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(c) = focus_cmd_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.on_focus_action(match c {
+                    crate::focus::Command::Start(m) => FocusAction::Start(m),
+                    crate::focus::Command::Stop => FocusAction::Stop,
+                    crate::focus::Command::PauseResume => FocusAction::PauseResume,
+                    crate::focus::Command::Skip => FocusAction::Skip,
+                    crate::focus::Command::LogChanged => {
+                        n.refresh_log();
+                        continue;
+                    }
+                });
+            }
+        });
+        n.refresh_log();
+        n.update_focus_ui();
+        // Reminders and water.
         let weak = Rc::downgrade(&n);
         glib::timeout_add_seconds_local(10, move || {
             let Some(n) = weak.upgrade() else { return glib::ControlFlow::Break };
@@ -530,6 +578,16 @@ impl Notch {
                     }
                 }
             });
+            // COSMIC_NOTCH_DEBUG_FOCUS=<minutes> starts the focus timer.
+            if let Some(m) = std::env::var_os("COSMIC_NOTCH_DEBUG_FOCUS") {
+                let m = m.to_string_lossy().parse().ok();
+                let weak = Rc::downgrade(&n);
+                glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                    if let Some(n) = weak.upgrade() {
+                        n.on_focus_action(FocusAction::Start(m));
+                    }
+                });
+            }
             // COSMIC_NOTCH_DEBUG_GOOGLE=1 fills Calendar and Mail with made-up data.
             if std::env::var_os("COSMIC_NOTCH_DEBUG_GOOGLE").is_some() {
                 let weak = Rc::downgrade(&n);
@@ -587,6 +645,17 @@ impl Notch {
         let old = self.cfg.replace(new.clone());
         self.control.set_config(&new);
         self.home.set_goal(new.water.goal);
+        if old.focus != new.focus {
+            self.focus.borrow_mut().settings = focus_settings(&new.focus);
+        }
+        self.focus_view.set_work_min(new.focus.work_min);
+        if old.log != new.log {
+            self.tools.set_log_folder(crate::quicklog::folder(&new.log.folder));
+            self.refresh_log();
+        }
+        if old.weather != new.weather {
+            let _ = self.weather_place.send(weather_place(&new.weather));
+        }
         let c = &new.notch;
         let first = self.placed_style.get().is_none();
 
@@ -868,6 +937,7 @@ impl Notch {
             if n.state.get() == State::Expanded {
                 n.control.set_military_time(mil);
             }
+            n.focus_tick();
             glib::ControlFlow::Continue
         });
     }
@@ -1168,7 +1238,7 @@ impl Notch {
         cancel(&self.open_timer);
         // The AI tab, and a Wi-Fi password being typed, don't close when
         // the pointer wanders off.
-        if self.state.get() != State::Expanded || self.on_gemini_tab() || self.control.is_typing() || self.home.is_typing() {
+        if self.state.get() != State::Expanded || self.on_gemini_tab() || self.control.is_typing() || self.home.is_typing() || self.focus_view.is_typing() {
             return;
         }
         cancel(&self.close_timer);
@@ -1304,6 +1374,160 @@ impl Notch {
         self.peek_timer.replace(Some(id));
     }
 
+    // ---- focus and quick log ------------------------------------------------
+
+    fn on_focus_action(self: &Rc<Self>, a: FocusAction) {
+        let now = crate::schedule::now();
+        match a {
+            FocusAction::Start(m) => {
+                self.count_partial_focus(now);
+                self.focus.borrow_mut().start(now, m);
+                self.focus_dnd(true);
+            }
+            FocusAction::PauseResume => {
+                let state = self.focus.borrow().state;
+                match state {
+                    crate::focus::State::Stopped => {
+                        self.focus.borrow_mut().start(now, None);
+                        self.focus_dnd(true);
+                    }
+                    crate::focus::State::Running { .. } => self.focus.borrow_mut().pause(now),
+                    crate::focus::State::Paused { phase, .. } => {
+                        self.focus.borrow_mut().resume(now);
+                        self.focus_dnd(phase == crate::focus::Phase::Work);
+                    }
+                }
+            }
+            FocusAction::Skip => {
+                let sw = self.focus.borrow_mut().skip(now);
+                if let Some(sw) = sw {
+                    self.on_focus_switch(sw, true);
+                }
+            }
+            FocusAction::Stop => {
+                self.count_partial_focus(now);
+                self.focus.borrow_mut().stop();
+                self.focus_dnd(false);
+            }
+            FocusAction::Log(text) => {
+                let dir = crate::quicklog::folder(&self.cfg.borrow().log.folder);
+                if let Err(e) = crate::quicklog::add(&dir, &text) {
+                    eprintln!("[cosmic-notch] quick log: {e}");
+                }
+                self.refresh_log();
+            }
+            FocusAction::OpenLog => {
+                let dir = crate::quicklog::folder(&self.cfg.borrow().log.folder);
+                let _ = std::fs::create_dir_all(&dir);
+                crate::ui::launch(&["xdg-open", &dir.to_string_lossy()]);
+            }
+        }
+        self.update_focus_ui();
+    }
+
+    /// Focus time spent in a round that's being cut short still counts.
+    fn count_partial_focus(&self, now: i64) {
+        use crate::focus::{Phase, State};
+        let spent = match self.focus.borrow().state {
+            State::Running { phase: Phase::Work, until, total } => total - (until - now).max(0),
+            State::Paused { phase: Phase::Work, left, total } => total - left,
+            _ => 0,
+        };
+        if spent >= 60 {
+            self.schedule.add_focus(spent, false);
+        }
+    }
+
+    fn focus_tick(self: &Rc<Self>) {
+        if self.focus.borrow().state == crate::focus::State::Stopped {
+            return;
+        }
+        let sw = self.focus.borrow_mut().tick(crate::schedule::now());
+        if let Some(sw) = sw {
+            self.on_focus_switch(sw, false);
+        }
+        self.update_focus_ui();
+    }
+
+    fn on_focus_switch(self: &Rc<Self>, sw: crate::focus::Switch, skipped: bool) {
+        use crate::focus::Phase;
+        if sw.finished == Phase::Work {
+            self.schedule.add_focus(sw.spent, !skipped);
+        }
+        self.focus_dnd(sw.next == Phase::Work && !sw.waiting);
+        let mins = |p: Phase| {
+            let c = &self.cfg.borrow().focus;
+            if p == Phase::LongBreak { c.long_break_min } else { c.short_break_min }
+        };
+        let text = match (sw.finished, sw.next) {
+            (Phase::Work, next) => format!("Focus round done · {} min break", mins(next)),
+            (_, _) if sw.waiting => "Break's over · start the next round when ready".to_owned(),
+            _ => "Break's over · back to focus".to_owned(),
+        };
+        if !skipped {
+            let mut item = Queued::new(Peek::text("alarm-symbolic", &text), "focus", FOCUS_PEEK_S);
+            item.sound = true;
+            item.keep = true;
+            self.peek(item);
+        }
+    }
+
+    /// The app is quitting: undo what the focus timer changed.
+    pub fn shutdown(&self) {
+        self.focus_dnd(false);
+    }
+
+    /// DND on for focus (only if it was off), and back off afterwards.
+    fn focus_dnd(&self, on: bool) {
+        use crate::system::dnd;
+        if on {
+            if self.cfg.borrow().focus.auto_dnd && !self.focus_dnd.get() && !dnd::read() && dnd::write(true).is_ok() {
+                self.focus_dnd.set(true);
+            }
+        } else if self.focus_dnd.replace(false) {
+            let _ = dnd::write(false);
+        }
+    }
+
+    fn update_focus_ui(self: &Rc<Self>) {
+        let d = self.focus.borrow().display(crate::schedule::now());
+        let was = self.idle.borrow().width();
+        self.idle.borrow_mut().set_focus(d.map(|d| (d.progress, crate::focus::mmss(d.left), d.phase != crate::focus::Phase::Work)).as_ref().map(|(p, t, b)| (*p, t.as_str(), *b)));
+        self.focus_view.set_display(d, self.schedule.focus_today());
+        self.tools.update_focus(d.map(|d| {
+            let state = if d.paused { "paused" } else { "running" };
+            format!("{} {state}, {} left", d.phase.label(), crate::focus::mmss(d.left))
+        }));
+        if (self.idle.borrow().width() - was).abs() > 0.5 {
+            self.retarget();
+        }
+    }
+
+    fn refresh_log(&self) {
+        let dir = crate::quicklog::folder(&self.cfg.borrow().log.folder);
+        self.focus_view.set_log(&crate::quicklog::today(&dir));
+    }
+
+    fn on_weather(self: &Rc<Self>, u: crate::weather::Update) {
+        use crate::weather::Update;
+        match u {
+            Update::Weather(w) => {
+                self.home.set_weather(Ok(&w));
+                self.control.set_weather(Some(&w));
+                self.tools.update_weather(Some(&w));
+                self.idle.borrow_mut().set_weather(format!("{} {}", w.temp_text(), w.describe()));
+            }
+            Update::NeedsPlace(note) => {
+                self.home.set_weather(Err(&note));
+                self.control.set_weather(None);
+                self.tools.update_weather(None);
+                self.idle.borrow_mut().set_weather(String::new());
+            }
+            Update::Error(e) => eprintln!("[cosmic-notch] weather: {e}"),
+        }
+        self.retarget();
+    }
+
     /// Another app's notification: into the Home list, and a one-line peek.
     fn on_notification(self: &Rc<Self>, note: crate::notify::Notification) {
         let cfg = self.cfg.borrow().notifications.clone();
@@ -1342,7 +1566,7 @@ impl Notch {
         self.peek(Queued::new(Peek { image, markup, chars }, "home", u64::from(cfg.peek_seconds.clamp(2, 30))));
     }
 
-    /// Every 10 s: due reminders, water and prayer times.
+    /// Every 10 s: due reminders and water.
     fn tick_schedule(self: &Rc<Self>) {
         let now = crate::schedule::now();
         for r in self.schedule.take_due(now) {
@@ -1351,10 +1575,7 @@ impl Notch {
             item.keep = true;
             self.peek(item);
         }
-        let (water, prayer) = {
-            let c = self.cfg.borrow();
-            (c.water.clone(), c.prayer.clone())
-        };
+        let water = self.cfg.borrow().water.clone();
         // Water, every N minutes within the hours, until the goal is met.
         if water.remind_every_min > 0 {
             let hour = glib::DateTime::now_local().map_or(0, |d| d.hour()) as u32;
@@ -1369,49 +1590,11 @@ impl Notch {
                 self.peek(item);
             }
         }
-        self.tick_prayer(&prayer, now);
         if self.state.get() == State::Expanded && self.expanded.current_tab().as_deref() == Some("home") {
             self.home.refresh(); // "in 5 min" moves on
         }
     }
 
-    fn tick_prayer(self: &Rc<Self>, p: &crate::config::PrayerConfig, now: i64) {
-        let method = crate::prayer::Method::named(&p.method);
-        let (Some(method), true) = (method, p.enabled && (p.latitude != 0.0 || p.longitude != 0.0)) else {
-            self.home.set_prayer(None);
-            return;
-        };
-        let Ok(d) = glib::DateTime::now_local() else { return };
-        let tz = d.utc_offset().as_seconds() as f64 / 3600.0;
-        let times = crate::prayer::times(
-            (d.year(), d.month() as u32, d.day_of_month() as u32),
-            crate::prayer::Place { lat: p.latitude, lng: p.longitude, tz },
-            method,
-            p.hanafi,
-        );
-        let midnight = crate::google::calendar::midnight(0);
-        let at = |h: f64| midnight + (h * 3600.0).round() as i64;
-        // Next prayer today (sunrise isn't one).
-        let next = (0..6).filter(|&i| i != 1).find(|&i| times.0[i].is_some_and(|h| at(h) > now));
-        self.home.set_prayer(Some((&times, next)));
-        if p.peek_min == 0 {
-            return;
-        }
-        if let Some(i) = next
-            && let Some(h) = times.0[i]
-        {
-            let left = at(h) - now;
-            let key = format!("{} {i}", d.format("%F").map(|s| s.to_string()).unwrap_or_default());
-            if left <= i64::from(p.peek_min) * 60 && !self.prayer_peeked.borrow().contains(&key) {
-                self.prayer_peeked.borrow_mut().insert(key);
-                let mil = self.theme.borrow().military_time;
-                let text = format!("{} at {} · {}", crate::prayer::NAMES[i], crate::prayer::clock(h, mil), gviews::relative(left));
-                let mut item = Queued::new(Peek::text("weather-clear-night-symbolic", &text), "home", PRAYER_PEEK_S);
-                item.keep = true;
-                self.peek(item);
-            }
-        }
-    }
 
     fn on_gemini_tab(&self) -> bool {
         self.expanded.current_tab().as_deref() == Some("gemini")
@@ -1470,6 +1653,20 @@ impl Notch {
         });
         Context { now, now_playing }
     }
+}
+
+fn focus_settings(c: &crate::config::FocusConfig) -> crate::focus::Settings {
+    crate::focus::Settings {
+        work: c.work_min,
+        short_break: c.short_break_min,
+        long_break: c.long_break_min,
+        rounds: c.rounds,
+        auto_start_work: c.auto_start_work,
+    }
+}
+
+fn weather_place(c: &crate::config::WeatherConfig) -> crate::weather::Place {
+    crate::weather::Place { city: c.city.clone(), lat: c.latitude, lon: c.longitude, fahrenheit: c.fahrenheit }
 }
 
 /// Shows or hides COSMIC's top panel, saying what happened.

@@ -334,7 +334,7 @@ Each phase ends with something that works on your machine.
 | **5d. Remove COSMIC's bar** (½ day) | Hide/restore COSMIC's panel with backup, polish | COSMIC's bar is gone and nothing is missing |
 | **6. AI actions** (1–2 days) | Function calling in text and voice, reusing the `system` and media backends; confirm chips | "Skip this song", "volume to 30", "turn off Bluetooth" work by voice and text |
 | **7. Google** (3–4 days) | OAuth, keyring, Calendar and Mail tabs, peeks, calendar and Gmail tools | Next meeting shows with a countdown; "any important mail?" gets a spoken summary |
-| **8. Notifications and reminders** (3 days) | One-line notifications, reminders, water, prayer times on one scheduler + peek engine (11.1) | A Discord message shows as a one-line peek; "remind me in 20 minutes to stretch" peeks on time |
+| **8. Notifications and reminders** (3 days) | One-line notifications, reminders, water on one scheduler + peek engine (11.1) | A Discord message shows as a one-line peek; "remind me in 20 minutes to stretch" peeks on time |
 | **9. Focus and quick log** (2 days) | Pomodoro timer in the closed notch with auto-DND; quick log notes (11.2) | A 25-minute focus runs in the closed notch with DND on, then a break peek |
 | **10. Clipboard and shelf** (3 days) | Clipboard history; file shelf with drag in and out (11.3) | Copy three things, paste the first again from the notch; drop a file on the notch and drag it into an email later |
 | **11. Phone transfer** (3 days) | Send and receive files and text with the phone (11.4) | A photo from the phone lands in Downloads with a peek; a file from the shelf reaches the phone |
@@ -489,14 +489,14 @@ Enable PipeWire's `echo-cancel` module and select the echo-cancelled mic as defa
 - **Control center:** the notch replaces COSMIC's top bar (quick settings, power menu, workspaces and tiling, tray icons), built as phase 5 before AI actions, so the actions reuse its backends. The notification history list isn't carried over.
 - Aya Notch was studied for ideas (18 Dec 2026, `docs/aya-notch-study.md`). Taken: thin notch, idle slots, hover/click trigger, last tab, slim/card peeks, accent glow, lyrics offset, Gemini quick actions, `-latest` model aliases. Later: rotating glances, volume peek, file shelf, lyrics styles.
 
-- **19 Dec 2026, scope:** a super controller for the whole PC. Every module of Aya Notch's list is in (Music, Ask Aya → our AI, Focus, Phone transfer, Quick log, Water, Shelf, Clipboard, Home, Prayer, Tasks, Reminder, Finance, Control, Calendar, Weather, Retro cassette, One-line notifications), plus **Google Drive** and the extras in 11.7. Already built: Music, AI, Control, Calendar, Tasks (Google Tasks in the Calendar tab).
+- **19 Dec 2026:** prayer times dropped (not wanted).
+- **19 Dec 2026, scope:** a super controller for the whole PC. Every module of Aya Notch's list is in (Music, Ask Aya → our AI, Focus, Phone transfer, Quick log, Water, Shelf, Clipboard, Home, Tasks, Reminder, Finance, Control, Calendar, Weather, Retro cassette, One-line notifications), plus **Google Drive** and the extras in 11.7. Already built: Music, AI, Control, Calendar, Tasks (Google Tasks in the Calendar tab).
 
 ## 10. Open questions
 
 - Should the Gemini chat history be saved between sessions, or cleared each time? (Default for now: cleared.)
 - **Finance (11.5):** a stock/crypto/currency watchlist (assumed), or a spending log, or both?
 - **Phone transfer (11.4):** LocalSend (simple, open, needs the LocalSend app on the phone) or KDE Connect (also syncs phone notifications, battery and clipboard; needs the KDE Connect app)? Assumed: LocalSend first.
-- **Prayer times (11.1):** wanted? If so: city or coordinates, and calculation method (e.g. Karachi, MWL, ISNA).
 - **Notifications (11.1):** mirror COSMIC's notifications in the notch (assumed), or replace COSMIC's notification daemon so the notch is the only place they show?
 - **Clipboard history (11.3):** in memory only (assumed, cleared at logout) or saved to disk?
 - Wake word ("Hey Gemini") without pressing anything? It's possible later with an offline wake-word engine, which could run on the RTX, but it means the mic is always listening locally. Stretch goal.
@@ -507,18 +507,19 @@ Enable PipeWire's `echo-cancel` module and select the echo-cancelled mic as defa
 
 Each module is a tab, a page inside a tab, an idle slot, a peek or an AI tool (often several). New tabs can be hidden and reordered in `[tabs]` (11.8), so the tab bar stays short. Every new setting gets a config key and, where it's used day to day, a tile on the Control tab's Notch page.
 
-### 11.1 Notifications, reminders, water, prayer times (phase 8)
-One **scheduler** (`schedule` module: timers that survive restarts, stored in `~/.local/share/cosmic-notch/schedule.json`) and the existing **peek** engine serve all four.
+### 11.1 Notifications, reminders, water (phase 8)
+One **scheduler** (`schedule` module: timers that survive restarts, stored in `~/.local/share/cosmic-notch/schedule.json`) and the existing **peek** engine serve all three.
 - **One-line notifications:** watch the session bus for `org.freedesktop.Notifications.Notify` calls (`BecomeMonitor`, own user only) and show each as a slim peek (app icon, summary, body cut to one line), width following the text. COSMIC's own popups stay as they are; `notifications = "notch" | "both" | "off"`. Respects Do Not Disturb. Clicking it focuses the app's window (via the window list in 11.7). Option for later: become the notification server ourselves, which would allow action buttons in the notch.
 - **Reminders:** "in 20 min", "at 18:00", "tomorrow 9:00", with an optional repeat. Added from a small entry in the Home tab or by the AI (`reminder_add`, `reminder_list`, `reminder_cancel`). When due: a peek that stays until clicked, plus a soft sound (`canberra-gtk-play` or a bundled original sound).
 - **Water:** goal per day (e.g. 8 glasses), a reminder every N minutes during set hours, a one-click "+1 glass" on the peek and the Home tab, daily history.
-- **Prayer times:** calculated locally from coordinates and a calculation method (standard published formulas, no network), shown in the Home tab, as an idle slot ("Asr 16:02") and as a peek N minutes before each prayer. Off by default.
 
-**As built (phase 8):** a new **Home** tab (first tab, wide like Control) with reminders (type "stretch in 20 min", "call mom at 6pm", "standup tomorrow 9:15"), the water count, prayer times (when `[prayer]` is on) and the last 30 notifications. Notifications from every app, browser sites included (WhatsApp Web shows as "WhatsApp" with the contact's photo), peek as one line unless Do Not Disturb is on; peeks queue behind each other, and reminders wait for the notch to close. AI tools: `reminder_add`, `reminder_list`, `reminder_cancel`, `water_log`. Not yet: clicking a notification to focus its app (needs the window list from 11.7) and the prayer idle slot.
+**As built (phase 8):** a new **Home** tab (first tab, wide like Control) with reminders (type "stretch in 20 min", "call mom at 6pm", "standup tomorrow 9:15"), the water count and the last 30 notifications. Weather was pulled forward from phase 12: the Home tab header shows the full day and date with the weather (city typed there or in `[weather]`), the Control tab shows it beside the date, the closed notch has a `weather` slot, and the AI has a `weather` tool. Notifications from every app, browser sites included (WhatsApp Web shows as "WhatsApp" with the contact's photo), peek as one line unless Do Not Disturb is on; peeks queue behind each other, and reminders wait for the notch to close. AI tools: `reminder_add`, `reminder_list`, `reminder_cancel`, `water_log`. Not yet: clicking a notification to focus its app (needs the window list from 11.7).
 
 ### 11.2 Focus and quick log (phase 9)
 - **Focus (Pomodoro):** work/short break/long break lengths, cycles. While it runs the closed notch shows a thin progress ring and mm:ss on one side; Do Not Disturb turns on automatically (and back off after); a peek at each switch. Stats per day. AI tools `focus_start`, `focus_stop`.
 - **Quick log:** a one-line entry ("ate lunch", "idea: …") that lands with a timestamp in a Markdown file per day (`~/Documents/Notch log/2026-12-19.md`, folder configurable). Today's entries show under it. AI tool `log_add` ("log that I took my medicine").
+
+**As built (phase 9):** a **Focus** tab: the timer (Start, or 15/25/50-minute chips; Pause, Skip, Stop; today's rounds and minutes) and the quick log (entry, today's notes, Open folder). While it runs, the closed notch shows a ring and the time left on the right; Do Not Disturb goes on for focus rounds and back off for breaks, on Stop, and when the notch quits (only if the timer turned it on). Peeks with a sound when a round or break ends. AI tools: `focus` (start/pause/resume/skip/stop/status), `log_add`, `log_today`.
 
 ### 11.3 Clipboard and shelf (phase 10)
 - **Clipboard history:** needs a Wayland data-control protocol (`ext-data-control-v1` or `zwlr_data_control_manager_v1`); first task is checking which one cosmic-comp offers and whether it must be switched on. Keeps the last 50 text and image items in memory, with pinning and search; click to copy again. Skips items password managers mark as secret (`x-kde-passwordManagerHint`), and has "Clear history".
@@ -531,7 +532,7 @@ Send and receive files and text with the phone over the local network.
 - Alternative (open question): **KDE Connect** via `kdeconnectd` over D-Bus, which also brings phone notifications, battery and "find my phone".
 
 ### 11.5 Home, weather and finance (phase 12)
-- **Home tab:** the day at a glance and the default first tab: clock and date, next event, open tasks, unread count, weather, focus and water progress, next prayer, now playing. Each card opens its tab.
+- **Home tab:** the day at a glance and the default first tab: clock and date, next event, open tasks, unread count, weather, focus and water progress, now playing. Each card opens its tab.
 - **Weather:** Open-Meteo (free, no key). Location from `[weather] city` or coordinates; no IP lookup without asking. Now, today's high/low and the next hours; an idle slot ("☁ 21°") and an optional rain peek. AI tool `weather`.
 - **Finance (assumed: watchlist):** stocks, crypto and currency pairs with price, day change and a small sparkline; an idle slot that rotates through them. Sources: CoinGecko (crypto), Frankfurter (currencies), and for stocks a source with a free key (Alpha Vantage or Finnhub), so no scraping. AI tool `quote`. A spending log can join later (open question).
 

@@ -62,6 +62,9 @@ pub struct ControlView {
     // header
     battery_icon: gtk::Image,
     date_label: gtk::Label,
+    weather: gtk::Box,
+    weather_icon: gtk::Image,
+    weather_label: gtk::Label,
     time_label: gtk::Label,
     bars: Bars,
     ws_dots: Rc<WorkspaceDots>,
@@ -217,6 +220,15 @@ impl ControlView {
         battery_icon.add_css_class("cc-battery");
         let date_label = gtk::Label::new(None);
         date_label.add_css_class("cc-date");
+        let weather_icon = gtk::Image::new();
+        weather_icon.set_pixel_size(18);
+        weather_icon.add_css_class("cc-weather");
+        let weather_label = gtk::Label::new(None);
+        weather_label.add_css_class("cc-date");
+        let weather = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        weather.append(&weather_icon);
+        weather.append(&weather_label);
+        weather.set_visible(false);
         let time_label = gtk::Label::new(None);
         time_label.add_css_class("cc-time");
         let bars = Bars::new();
@@ -232,6 +244,7 @@ impl ControlView {
         header.append(&left_spacer);
         header.append(&battery_icon);
         header.append(&date_label);
+        header.append(&weather);
         header.append(&gap);
         header.append(&time_label);
         header.append(&right_spacer);
@@ -463,6 +476,9 @@ impl ControlView {
             me: RefCell::new(Weak::new()),
             battery_icon,
             date_label,
+            weather,
+            weather_icon,
+            weather_label,
             time_label,
             bars,
             ws_dots,
@@ -815,10 +831,20 @@ impl ControlView {
     }
 
     /// Date and time in the header (called every second by the notch).
+    /// The weather beside the date (`None` hides it).
+    pub fn set_weather(&self, w: Option<&crate::weather::Weather>) {
+        self.weather.set_visible(w.is_some());
+        if let Some(w) = w {
+            self.weather_icon.set_icon_name(Some(&w.icon()));
+            self.weather_label.set_label(&w.temp_text());
+            self.weather.set_tooltip_text(Some(&format!("{} · {:.0}° / {:.0}° · {}", w.describe(), w.high, w.low, w.place)));
+        }
+    }
+
     pub fn refresh_clock(&self) {
         let Ok(now) = glib::DateTime::now_local() else { return };
         let fmt = |f: &str| now.format(f).map(|s| s.to_string()).unwrap_or_default();
-        self.date_label.set_label(&fmt("%a %-d %b %Y"));
+        self.date_label.set_label(&fmt("%A %-d %b"));
         self.time_label.set_label(&fmt(if self.military.get() { "%H:%M" } else { "%-I:%M" }));
     }
 
