@@ -35,6 +35,47 @@ pub struct Track {
     pub can_prev: bool,
     pub can_seek: bool,
     pub can_play_pause: bool,
+    /// `None` when the player doesn't offer shuffle / repeat.
+    pub shuffle: Option<bool>,
+    pub repeat: Option<Repeat>,
+}
+
+/// MPRIS `LoopStatus`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    /// The song over and over.
+    Track,
+    /// The whole playlist.
+    Playlist,
+}
+
+impl Repeat {
+    pub fn parse(s: &str) -> Option<Repeat> {
+        match s {
+            "None" => Some(Repeat::Off),
+            "Track" => Some(Repeat::Track),
+            "Playlist" => Some(Repeat::Playlist),
+            _ => None,
+        }
+    }
+
+    pub fn as_mpris(self) -> &'static str {
+        match self {
+            Repeat::Off => "None",
+            Repeat::Track => "Track",
+            Repeat::Playlist => "Playlist",
+        }
+    }
+
+    /// The button's order: off → playlist → one song → off.
+    pub fn next(self) -> Repeat {
+        match self {
+            Repeat::Off => Repeat::Playlist,
+            Repeat::Playlist => Repeat::Track,
+            Repeat::Track => Repeat::Off,
+        }
+    }
 }
 
 impl Track {
@@ -72,6 +113,8 @@ pub enum Command {
     Previous,
     /// Absolute position in µs.
     Seek(i64),
+    SetShuffle(bool),
+    SetRepeat(Repeat),
     /// Switch to the next player in the list (the switcher button).
     CyclePlayer,
     /// Prefer players whose bus name or identity contains this (config).

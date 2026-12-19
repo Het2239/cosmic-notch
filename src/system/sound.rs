@@ -61,12 +61,11 @@ fn parse(sinks_json: &str, default: &str) -> State {
 
 /// Sends the state now and after every change, until the channel closes.
 pub async fn watch(tx: async_channel::Sender<Update>) {
-    let mut child = match Command::new("pactl")
-        .arg("subscribe")
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-    {
+    let mut cmd = Command::new("pactl");
+    cmd.arg("subscribe").stdout(std::process::Stdio::piped()).kill_on_drop(true);
+    // SAFETY: die_with_notch only calls prctl.
+    unsafe { cmd.pre_exec(crate::ui::die_with_notch) };
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             let _ = tx.send(Update::Error(format!("sound: {e}"))).await;

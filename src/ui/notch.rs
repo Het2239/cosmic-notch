@@ -25,7 +25,7 @@ use super::views::home::{self as hviews, HomeView};
 use super::views::idle::{Peek, PeekImage};
 use super::views::media::MediaView;
 use super::views::shelf::ShelfView;
-use crate::config::{self, Config, NotchColor, OpenOn, Slot, Style};
+use crate::config::{self, Config, Look, NotchColor, OpenOn, Slot, Style};
 use crate::gemini::Context;
 use crate::tools::Tools;
 use crate::lyrics::Lyrics;
@@ -190,6 +190,9 @@ pub struct Notch {
     /// The AI's functions; kept up to date with what the notch sees.
     tools: Tools,
     css: gtk::CssProvider,
+    /// Blur behind the glass (mac look), once the surface exists.
+    blur: RefCell<Option<super::blur::Blur>>,
+    blur_tried: Cell<bool>,
     /// Colours taken from the album art (seek bar, play button).
     tint_css: gtk::CssProvider,
 
@@ -547,6 +550,8 @@ impl Notch {
             finance_cmd,
             tools,
             css,
+            blur: RefCell::new(None),
+            blur_tried: Cell::new(false),
             tint_css,
             cfg: RefCell::new(Config::default()),
             theme: RefCell::new(theme::load()),
@@ -596,6 +601,9 @@ impl Notch {
                 }
                 if n.expanded.current_tab().as_deref() == Some("apps") {
                     n.apps.refresh();
+                }
+                if n.expanded.current_tab().as_deref() != Some("control") {
+                    n.control.hidden(); // the camera mirror goes off
                 }
                 n.update_monitor();
             }
@@ -706,6 +714,37 @@ impl Notch {
                 n.idle.borrow_mut().set_stats(&s);
             }
         });
+        let privacy_rx = crate::system::privacy::start();
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            let mut was_camera = false;
+            while let Ok(p) = privacy_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                let camera = p.camera.is_some();
+                let app = p.camera.clone().filter(|a| !a.is_empty());
+                // Our own mirror isn't "another app" to the mirror page.
+                let other = app.clone().filter(|a| a != crate::system::privacy::OWN_MIRROR);
+                n.control.set_camera_user(if camera { other } else { None });
+                let tip = match (&app, camera, p.mic) {
+                    (Some(a), _, true) => format!("Camera and microphone in use · {a}"),
+                    (Some(a), _, false) => format!("Camera in use · {a}"),
+                    (None, true, true) => "Camera and microphone in use".into(),
+                    (None, true, false) => "Camera in use".into(),
+                    _ => "Microphone in use".into(),
+                };
+                n.idle.borrow_mut().set_privacy(camera, p.mic, &tip);
+                // Only the closed pill changes width (collapsing resizes it
+                // anyway); resizing while open could close it under the pointer.
+                if n.state.get() != State::Expanded {
+                    n.retarget();
+                }
+                if camera && !was_camera {
+                    let text = app.map_or("Camera on".to_owned(), |a| format!("Camera on · {a}"));
+                    n.peek(Queued::new(Peek::text("camera-web-symbolic", &text), "control", 3));
+                }
+                was_camera = camera;
+            }
+        });
         let weak = Rc::downgrade(&n);
         glib::spawn_future_local(async move {
             while let Ok(u) = capture_rx.recv().await {
@@ -793,6 +832,7 @@ impl Notch {
         n.window.connect_map(move |win| {
             if let Some(n) = weak.upgrade() {
                 n.update_input_region();
+                n.update_glass();
                 n.show_workspaces(); // the monitor is known now
                 if let Some(r) = win.renderer() {
                     eprintln!("[cosmic-notch] renderer: {}", r.type_().name());
@@ -814,11 +854,22 @@ impl Notch {
                     // "idle" keeps it closed; "control:2" opens the Control tab's second page.
                     let (tab, page) = tab.split_once(':').unwrap_or((&tab, "1"));
                     n.expanded.show_tab(tab);
-                    if let Ok(p) = page.parse::<usize>() {
-                        n.control.show_page(p.saturating_sub(1));
+                    match (tab, page.parse::<usize>()) {
+                        ("gemini", _) if page == "voice" => n.gemini.show_voice_settings(), // "gemini:voice"
+                        (_, Ok(p)) => n.control.show_page(p.saturating_sub(1)),
+                        (_, Err(_)) => n.control.show_named(page, gtk::StackTransitionType::None), // "control:camera"
                     }
                 }
             });
+            // COSMIC_NOTCH_DEBUG_MUSIC=1 plays a made-up song with synced lyrics.
+            if std::env::var_os("COSMIC_NOTCH_DEBUG_MUSIC").is_some() {
+                let weak = Rc::downgrade(&n);
+                glib::timeout_add_local_once(Duration::from_millis(300), move || {
+                    if let Some(n) = weak.upgrade() {
+                        n.show_sample_music();
+                    }
+                });
+            }
             // COSMIC_NOTCH_DEBUG_REC=1 shows a recording in progress (nothing is recorded).
             if std::env::var_os("COSMIC_NOTCH_DEBUG_REC").is_some() {
                 let weak = Rc::downgrade(&n);
@@ -933,6 +984,12 @@ impl Notch {
         let c = &new.notch;
         let first = self.placed_style.get().is_none();
 
+        if first || old.notch.look != c.look {
+            super::look::set_icons(&gdk::Display::default().expect("display"), c.look == Look::Mac);
+            self.apply_theme(theme::load());
+            self.update_glass();
+        }
+
         if first || old.notch.fast_animations != c.fast_animations {
             let s = self.springs.borrow().with_speed(c.fast_animations);
             self.springs.replace(s);
@@ -1028,8 +1085,20 @@ impl Notch {
         }
     }
 
-    fn apply_theme(&self, t: Theme) {
-        self.css.load_from_string(&theme::css(&t));
+    fn mac(&self) -> bool {
+        self.cfg.borrow().notch.look == Look::Mac
+    }
+
+    fn apply_theme(&self, mut t: Theme) {
+        let mac = self.mac();
+        if mac {
+            t.accent = super::look::MAC_BLUE;
+        }
+        let mut css = theme::css(&t);
+        if mac {
+            css.push_str(&super::look::css(&theme::hex(&t.accent)));
+        }
+        self.css.load_from_string(&css);
         self.idle.borrow_mut().refresh(t.military_time);
         self.google.set_military_time(t.military_time);
         self.home.set_military_time(t.military_time);
@@ -1037,6 +1106,36 @@ impl Notch {
         self.drive.set_military_time(t.military_time);
         self.theme.replace(t);
         self.update_fill();
+    }
+
+    /// Glass on or off for the look; sets up the blur the first time.
+    fn update_glass(&self) {
+        if !self.mac() {
+            if let Some(b) = self.blur.borrow_mut().as_mut() {
+                b.set(None);
+            }
+            self.shape.set_glass(None);
+            return;
+        }
+        if !self.blur_tried.get() && self.window.surface().is_some() {
+            self.blur_tried.set(true);
+            let b = super::blur::Blur::new(self.window.upcast_ref());
+            if b.is_none() {
+                eprintln!("[cosmic-notch] no background blur from the compositor; using denser glass");
+            }
+            self.blur.replace(b);
+        }
+        // Without blur, more opaque so text stays readable over busy windows.
+        let alpha = if self.blur.borrow().is_some() { 0.64 } else { 0.88 };
+        self.shape.set_glass(Some(alpha));
+        self.update_blur();
+    }
+
+    fn update_blur(&self) {
+        if let Some(b) = self.blur.borrow_mut().as_mut() {
+            let pill = if self.mac() { super::shape::blur_pill(&self.geom(), self.window.width() as f32) } else { None };
+            b.set(pill);
+        }
     }
 
     fn update_fill(&self) {
@@ -1049,7 +1148,7 @@ impl Notch {
             && self.media_state.borrow().active.is_some();
         let fill = match (color, tint) {
             (NotchColor::AccentFull, _) => Fill::AccentFull(accent),
-            (_, Some(t)) if on_music => Fill::AccentSoft(t),
+            (_, Some(t)) if on_music => Fill::Tinted(t),
             (NotchColor::Black, _) => Fill::Black,
             (NotchColor::AccentSoft, _) => Fill::AccentSoft(accent),
         };
@@ -1073,6 +1172,9 @@ impl Notch {
     // ---- media ---------------------------------------------------------------
 
     fn on_media(self: &Rc<Self>, ev: Event) {
+        if std::env::var_os("COSMIC_NOTCH_DEBUG_MUSIC").is_some() {
+            return; // the sample below stands in for the real players
+        }
         let state_changed = matches!(ev, Event::State(_));
         self.on_media_event(ev);
         if state_changed {
@@ -1154,6 +1256,59 @@ impl Notch {
         ));
         self.art.replace(art);
         self.update_fill();
+    }
+
+    /// The debug sample for the Music tab (COSMIC_NOTCH_DEBUG_MUSIC).
+    fn show_sample_music(self: &Rc<Self>) {
+        let track = crate::media::Track {
+            bus: "sample".into(),
+            identity: "Sample Player".into(),
+            title: "Paper Lanterns".into(),
+            artist: "The Quiet Hours".into(),
+            album: "Night Market".into(),
+            art_url: Some("sample://art".into()),
+            length_us: Some(222_000_000),
+            track_id: None,
+            status: crate::media::Status::Playing,
+            position_us: 11_000_000,
+            position_at: std::time::Instant::now(),
+            rate: 1.0,
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            can_play_pause: true,
+            shuffle: Some(false),
+            repeat: Some(crate::media::Repeat::Playlist),
+        };
+        let lines = [
+            "Streetlights hum a song we used to know",
+            "Paper lanterns drifting slow",
+            "Every window holds a little glow",
+            "And I'm not ready yet to go",
+            "Hold the night a little longer",
+            "Let the morning wait outside",
+            "",
+            "Paper lanterns, carry us home",
+        ];
+        let lyrics = Lyrics { synced: lines.iter().enumerate().map(|(i, l)| (i as i64 * 4000, (*l).to_owned())).collect(), plain: None };
+        // An olive cover, drawn: a soft diagonal gradient.
+        let (w, h) = (96usize, 96usize);
+        let mut px = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let t = (x + y) as f32 / (w + h) as f32;
+                px.extend_from_slice(&[(150.0 - 60.0 * t) as u8, (165.0 - 50.0 * t) as u8, (95.0 - 40.0 * t) as u8, 255]);
+            }
+        }
+        let tex = gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(px), w * 4);
+        let st = MediaState { players: vec![("sample".into(), "Sample Player".into())], active: Some(track) };
+        self.media.set_state(&st);
+        self.media_state.replace(st);
+        self.media.set_lyrics(Some(&lyrics));
+        self.lyrics.replace(Some((String::new(), Some(lyrics))));
+        self.set_art(Some(("sample://art".into(), Some(tex.upcast()), Some(gdk::RGBA::new(0.55, 0.62, 0.36, 1.0)))));
+        self.idle.borrow_mut().set_media(true);
+        self.retarget();
     }
 
     /// Seek bar and lyrics follow the song while the notch is open.
@@ -1384,6 +1539,7 @@ impl Notch {
         self.shape.set_glow(self.glow.borrow().value, self.glow_phase.get());
 
         self.shape.set_geom(self.geom());
+        self.update_blur();
         self.update_input_region();
         moving || glow_moving || busy
     }

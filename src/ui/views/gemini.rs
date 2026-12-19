@@ -14,7 +14,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 
 use crate::config::{GeminiConfig, MicMode};
-use crate::gemini::live;
+use crate::gemini::{live, voices};
 use crate::gemini::text::{self, Error, Event, Request, Turn};
 use crate::gemini::{self, Context, QuickAction};
 use crate::tools::{self, Tools};
@@ -65,6 +65,9 @@ pub struct GeminiView {
     voice: RefCell<Option<Voice>>,
     /// Bumped per voice session so late events from an old one are ignored.
     voice_id: Cell<u64>,
+    /// The voice and accent page, and a sample playing from it.
+    voice_settings: Rc<super::voice_settings::VoiceSettings>,
+    sample: RefCell<Option<tokio::sync::mpsc::UnboundedSender<live::Command>>>,
 
     history: RefCell<Vec<Turn>>,
     /// The answer streaming in: its label, text so far, and the task.
@@ -186,10 +189,12 @@ impl GeminiView {
         badge.label().add_css_class("notch-ai-badge");
         let new_chat = small_button("list-add-symbolic", "New chat");
         let change_key = small_button("dialog-password-symbolic", "Change API key");
+        let voice_btn = small_button("preferences-system-symbolic", "Voice and accent");
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         header.append(&badge);
         header.append(&model_label);
         header.append(&new_chat);
+        header.append(&voice_btn);
         header.append(&change_key);
 
         let thread = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -304,6 +309,8 @@ impl GeminiView {
         chat.append(&input);
         chat.append(&voice_bar);
         root.add_named(&chat, Some("chat"));
+        let voice_settings = super::voice_settings::VoiceSettings::new();
+        root.add_named(&voice_settings.root, Some("voice"));
         root.set_visible_child_name("loading");
 
         let view = Rc::new(Self {
@@ -334,6 +341,8 @@ impl GeminiView {
             voice_status,
             voice: RefCell::new(None),
             voice_id: Cell::new(0),
+            voice_settings,
+            sample: RefCell::new(None),
             history: RefCell::new(Vec::new()),
             current: RefCell::new(None),
             request_id: Cell::new(0),
@@ -355,6 +364,38 @@ impl GeminiView {
         }
 
         // Wiring.
+        let weak = Rc::downgrade(&view);
+        voice_btn.connect_clicked(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.show_voice_settings();
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.voice_settings.back.connect_clicked(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.show_chat();
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.voice_settings.connect_voice(move |name| {
+            if let Some(v) = weak.upgrade() {
+                v.cfg.borrow_mut().voice = name.to_owned();
+                v.save_option("voice", name);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.voice_settings.connect_accent(move |id| {
+            if let Some(v) = weak.upgrade() {
+                v.cfg.borrow_mut().accent = id.to_owned();
+                v.save_option("accent", id);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.voice_settings.connect_sample(move || {
+            if let Some(v) = weak.upgrade() {
+                v.play_sample();
+            }
+        });
         let weak = Rc::downgrade(&view);
         mic.connect_clicked(move |_| {
             if let Some(v) = weak.upgrade() {
@@ -463,7 +504,66 @@ impl GeminiView {
     }
 
     fn apply_config(&self) {
-        self.model_label.set_label(&self.cfg.borrow().model);
+        let cfg = self.cfg.borrow();
+        self.model_label.set_label(&cfg.model);
+        self.voice_settings.set_selection(&cfg.voice, &cfg.accent);
+    }
+
+    // ---- voice settings -----------------------------------------------------
+
+    pub fn show_voice_settings(&self) {
+        self.voice_settings.set_note(None);
+        self.root.set_visible_child_name("voice");
+        (self.on_resize)();
+    }
+
+    /// Writes `[gemini] key = "value"` (the file watcher then applies it).
+    fn save_option(&self, key: &str, value: &str) {
+        let r = crate::config::set("gemini", key, &format!("\"{value}\""));
+        self.voice_settings.set_note(r.err().as_deref());
+    }
+
+    /// Says one line in the chosen voice and accent.
+    fn play_sample(self: &Rc<Self>) {
+        let Some(key) = self.key.borrow().clone() else {
+            self.voice_settings.set_note(Some("Add your API key first."));
+            return;
+        };
+        if self.voice.borrow().is_some() {
+            self.voice_settings.set_note(Some("End the voice chat to hear a sample."));
+            return;
+        }
+        if let Some(old) = self.sample.take() {
+            let _ = old.send(live::Command::Stop);
+        }
+        let cfg = self.cfg.borrow().clone();
+        let accent = voices::accent(&cfg.accent);
+        let setup = live::Setup {
+            model: cfg.live_model.clone(),
+            voice: cfg.voice.clone(),
+            language: accent.language.into(),
+            system: format!("You read short lines aloud, exactly as given. {}", accent.instruction),
+            half_duplex: true,
+            tools: None,
+            sample: Some(voices::sample_line(&cfg.voice, accent)),
+        };
+        let (tx, rx) = async_channel::unbounded();
+        self.sample.replace(Some(live::start(key, setup, tx)));
+        self.voice_settings.set_note(None);
+        self.voice_settings.set_sampling(true);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(ev) = rx.recv().await {
+                if let live::Event::Ended(err) = ev {
+                    if let Some(v) = weak.upgrade() {
+                        v.sample.replace(None);
+                        v.voice_settings.set_sampling(false);
+                        v.voice_settings.set_note(err.as_deref());
+                    }
+                    break;
+                }
+            }
+        });
     }
 
     /// Puts the cursor where typing should go.
@@ -849,13 +949,15 @@ impl GeminiView {
             MicMode::Half => true,
             MicMode::Auto => !crate::audio::echo_safe(),
         };
+        let accent = voices::accent(&cfg.accent);
         let setup = live::Setup {
             model: cfg.live_model.clone(),
             voice: cfg.voice.clone(),
-            language: "en-US".into(),
-            system: gemini::voice_prompt(&(self.context)(), &self.history.borrow()),
+            language: accent.language.into(),
+            system: gemini::voice_prompt(&(self.context)(), &self.history.borrow(), accent),
             half_duplex,
             tools: Some(self.tools.clone()),
+            sample: None,
         };
         let id = self.voice_id.get() + 1;
         self.voice_id.set(id);

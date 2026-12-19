@@ -3,6 +3,7 @@
 
 mod apps;
 mod audio;
+mod camera;
 mod capture;
 mod config;
 mod dbus;
@@ -36,9 +37,10 @@ thread_local! {
     static NOTCH: RefCell<Option<Rc<ui::notch::Notch>>> = const { RefCell::new(None) };
 }
 
-const USAGE: &str = "usage: cosmic-notch [toggle | ai | voice | clipboard | apps | screenshot | record | restore-panel | google-login | google-logout]
+const USAGE: &str = "usage: cosmic-notch [toggle | quit | ai | voice | clipboard | apps | screenshot | record | restore-panel | google-login | google-logout]
   (no command)  start the notch
   toggle        open or close the notch
+  quit          close the running notch (scripts/autostart.sh restart uses it)
   ai            open the AI tab, ready to type (`gemini` works too)
   voice         start talking to the AI; run again to stop
   clipboard     open the clipboard history, ready to search (try Super+V)
@@ -99,6 +101,7 @@ fn main() -> glib::ExitCode {
         }
         _ => {}
     }
+    ui::look::load_font(); // before GTK first lays out text
     // COSMIC_NOTCH_APP_ID lets a dev build run beside an installed one.
     let app_id = std::env::var("COSMIC_NOTCH_APP_ID").unwrap_or_else(|_| "org.cosmicnotch.Notch".into());
     // A second `cosmic-notch …` hands its command to the running notch
@@ -109,6 +112,11 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_command_line(|app, cmdline| {
         let args: Vec<String> = cmdline.arguments().iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+        if args.first().map(String::as_str) == Some("quit") {
+            // Ends the running notch; with none running, this process just exits.
+            app.quit();
+            return glib::ExitCode::SUCCESS;
+        }
         let notch = NOTCH.with(|n| {
             if n.borrow().is_none() {
                 n.replace(Some(ui::notch::Notch::new(app)));

@@ -196,6 +196,8 @@ pub struct GeminiConfig {
     pub live_model: String,
     /// Prebuilt voice for spoken answers (female: Aoede, Kore, Leda, Zephyr).
     pub voice: String,
+    /// English accent for voice chats: american | british | indian | australian.
+    pub accent: String,
     pub mic_mode: MicMode,
 }
 
@@ -220,6 +222,7 @@ impl Default for GeminiConfig {
             save_history: false,
             live_model: "gemini-4-live".into(),
             voice: "Aoede".into(),
+            accent: "american".into(),
             mic_mode: MicMode::Auto,
         }
     }
@@ -260,6 +263,8 @@ pub struct NotchConfig {
     pub remember_tab: bool,
     pub fast_animations: bool,
     pub color: NotchColor,
+    /// Overall look: macOS-like (own icons, Inter, glass) or COSMIC's.
+    pub look: Look,
     /// Which tabs show, in order (names from `ALL_TABS`).
     pub tabs: Vec<String>,
 }
@@ -278,6 +283,7 @@ impl Default for NotchConfig {
             remember_tab: true,
             fast_animations: false,
             color: NotchColor::Black,
+            look: Look::Mac,
             tabs: ALL_TABS.iter().map(|t| (*t).to_owned()).collect(),
         }
     }
@@ -337,6 +343,15 @@ impl Slot {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    /// Own icons, Inter, macOS blue, smoked glass with real blur.
+    Mac,
+    /// COSMIC's icons, font and accent; a solid notch.
+    Cosmic,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum NotchColor {
     Black,
@@ -361,6 +376,7 @@ hover_delay_ms = 150
 remember_tab = true       # reopen on the tab you used last
 fast_animations = false
 color = "black"           # black | accent-soft | accent-full
+look = "mac"              # "mac" (own icons, Inter, glass) or "cosmic" (COSMIC's icons, font, accent)
 tabs = ["home", "music", "calendar", "mail", "drive", "focus", "shelf", "apps", "control", "ai"]  # which, in order
 
 [media]
@@ -373,7 +389,8 @@ model = "gemini-flash-lite-latest"   # fast; "gemini-flash-latest" is smarter bu
 fallback_model = "gemini-3.1-flash-lite"   # used when the main model is busy, slow or out of quota; "" = none
 save_history = false      # keep the chat between sessions (stored in ~/.local/share/cosmic-notch)
 live_model = "gemini-4-live"   # voice model (Gemini Live API)
-voice = "Aoede"           # female: Aoede, Kore, Leda, Zephyr; male: Puck, Charon, Fenrir, Orus
+voice = "Aoede"           # female: Aoede, Kore, Leda, Zephyr …; male: Puck, Charon, Fenrir, Orus … (all in the AI tab's voice settings)
+accent = "american"       # american | british | indian | australian
 mic_mode = "auto"         # auto | full (talk over it to interrupt) | half (mic off while it speaks)
 
 [desktop]

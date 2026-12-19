@@ -37,11 +37,20 @@ impl Peek {
     }
 }
 
+/// Room the privacy dot takes at the right end.
+const PRIVACY_W: f32 = 18.0;
+const PRIVACY_MARGIN: i32 = 12;
+
 /// Extra width for the cover and bars.
 const MEDIA_EXTRA: f32 = 72.0;
 
 pub struct IdleView {
-    pub root: gtk::CenterBox,
+    /// The slots, with the privacy dot laid over the right end.
+    pub root: gtk::Overlay,
+    bx: gtk::CenterBox,
+    /// Camera (red) or microphone (orange) in use.
+    privacy: gtk::Box,
+    privacy_on: bool,
     left: SlotView,
     right: SlotView,
     thumb: gtk::Image,
@@ -74,8 +83,18 @@ pub struct IdleView {
 
 impl IdleView {
     pub fn new() -> Self {
-        let root = gtk::CenterBox::new();
+        let bx = gtk::CenterBox::new();
+        let root = gtk::Overlay::new();
         root.add_css_class("notch-idle");
+        root.set_child(Some(&bx));
+        let privacy = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        privacy.add_css_class("privacy-dot");
+        privacy.set_size_request(8, 8);
+        privacy.set_halign(gtk::Align::End);
+        privacy.set_valign(gtk::Align::Center);
+        privacy.set_margin_end(PRIVACY_MARGIN);
+        privacy.set_visible(false);
+        root.add_overlay(&privacy);
         // A fixed-size Image: artwork can't change its size.
         let thumb = gtk::Image::new();
         thumb.add_css_class("notch-thumb");
@@ -154,6 +173,9 @@ impl IdleView {
             rec_label,
             rec_on: false,
             root,
+            bx,
+            privacy,
+            privacy_on: false,
             left: SlotView::new(),
             right: SlotView::new(),
             thumb,
@@ -223,6 +245,19 @@ impl IdleView {
         }
     }
 
+    /// Camera or microphone in use: a red dot for the camera, orange for
+    /// the mic alone (none when neither).
+    pub fn set_privacy(&mut self, camera: bool, mic: bool, tip: &str) {
+        let on = camera || mic;
+        self.privacy.set_visible(on);
+        self.privacy.set_css_classes(&["privacy-dot", if camera { "camera" } else { "mic" }]);
+        self.privacy.set_tooltip_text(Some(tip));
+        if self.privacy_on != on {
+            self.privacy_on = on;
+            self.bx.set_margin_end(if on { PRIVACY_W as i32 } else { 0 });
+        }
+    }
+
     /// A system monitor reading for `gpu`, `net` and `temp` slots.
     pub fn set_stats(&mut self, s: &crate::sysmon::Stats) {
         self.stats = Some(s.clone());
@@ -289,16 +324,16 @@ impl IdleView {
         self.right.show(right);
         let (l, r) = (&self.left.root, &self.right.root);
         // Clearing the slots unparents the widgets.
-        self.root.set_start_widget(None::<&gtk::Widget>);
-        self.root.set_center_widget(None::<&gtk::Widget>);
-        self.root.set_end_widget(None::<&gtk::Widget>);
+        self.bx.set_start_widget(None::<&gtk::Widget>);
+        self.bx.set_center_widget(None::<&gtk::Widget>);
+        self.bx.set_end_widget(None::<&gtk::Widget>);
         if self.peeking.is_some() {
-            self.root.set_center_widget(Some(&self.peek));
+            self.bx.set_center_widget(Some(&self.peek));
             return;
         }
         // Recording takes the left; the right keeps the timer, the music or a slot.
         if self.rec_on {
-            self.root.set_start_widget(Some(&self.rec));
+            self.bx.set_start_widget(Some(&self.rec));
             let end: Option<&gtk::Widget> = if self.focus_on {
                 Some(self.focus.upcast_ref())
             } else if self.media {
@@ -313,19 +348,19 @@ impl IdleView {
             } else {
                 None
             };
-            self.root.set_end_widget(end);
+            self.bx.set_end_widget(end);
             return;
         }
         l.set_margin_end(0);
         if self.media {
             l.set_margin_start(0);
             r.set_margin_end(0);
-            self.root.set_start_widget(Some(&self.thumb));
-            self.root.set_end_widget(Some(if self.focus_on { self.focus.upcast_ref::<gtk::Widget>() } else { self.bars.upcast_ref() }));
+            self.bx.set_start_widget(Some(&self.thumb));
+            self.bx.set_end_widget(Some(if self.focus_on { self.focus.upcast_ref::<gtk::Widget>() } else { self.bars.upcast_ref() }));
             match (left, right) {
                 (Slot::Empty, Slot::Empty) => {}
-                (Slot::Empty, _) => self.root.set_center_widget(Some(r)),
-                _ => self.root.set_center_widget(Some(l)),
+                (Slot::Empty, _) => self.bx.set_center_widget(Some(r)),
+                _ => self.bx.set_center_widget(Some(l)),
             }
             return;
         }
@@ -333,9 +368,9 @@ impl IdleView {
         if self.focus_on {
             l.set_margin_start(if left == Slot::Empty { 0 } else { 16 });
             if left != Slot::Empty {
-                self.root.set_start_widget(Some(l));
+                self.bx.set_start_widget(Some(l));
             }
-            self.root.set_end_widget(Some(&self.focus));
+            self.bx.set_end_widget(Some(&self.focus));
             return;
         }
         // One slot alone sits in the middle; two sit at the ends.
@@ -344,17 +379,21 @@ impl IdleView {
         r.set_margin_end(if both { 16 } else { 0 });
         match (left, right) {
             (Slot::Empty, Slot::Empty) => {}
-            (_, Slot::Empty) => self.root.set_center_widget(Some(l)),
-            (Slot::Empty, _) => self.root.set_center_widget(Some(r)),
+            (_, Slot::Empty) => self.bx.set_center_widget(Some(l)),
+            (Slot::Empty, _) => self.bx.set_center_widget(Some(r)),
             _ => {
-                self.root.set_start_widget(Some(l));
-                self.root.set_end_widget(Some(r));
+                self.bx.set_start_widget(Some(l));
+                self.bx.set_end_widget(Some(r));
             }
         }
     }
 
     /// Width the closed notch needs for what it shows.
     pub fn width(&self) -> f32 {
+        self.base_width() + if self.privacy_on { PRIVACY_W } else { 0.0 }
+    }
+
+    fn base_width(&self) -> f32 {
         if let Some(chars) = self.peeking {
             return (chars.min(60) as f32 * 7.2 + 90.0).clamp(240.0, 540.0);
         }

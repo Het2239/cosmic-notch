@@ -294,6 +294,8 @@ async fn run(
     let manager = globals.bind::<ZcosmicToplevelManagerV1, _, _>(&qh, 1..=4, ()).ok();
     let workspace_manager = globals.bind::<ExtWorkspaceManagerV1, _, _>(&qh, 1..=1, ()).ok();
     let seat = globals.bind::<WlSeat, _, _>(&qh, 1..=1, ()).ok();
+    // ObjectId hashes by identity; its inner mutability is a liveness flag.
+    #[allow(clippy::mutable_key_type)]
     let mut outputs = HashMap::new();
     globals.contents().with_list(|l| {
         for g in l.iter().filter(|g| g.interface == WlOutput::interface().name) {
@@ -344,6 +346,9 @@ async fn run(
             ready = fd.readable() => {
                 let mut ready = ready.map_err(|e| e.to_string())?;
                 match read.read() {
+                    // libwayland reports an empty read as success, so ask the
+                    // socket itself whether anything is left.
+                    Ok(_) if !crate::system::wl_pending(ready.get_inner()) => ready.clear_ready(),
                     Ok(_) => {}
                     Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => ready.clear_ready(),
                     Err(e) => return Err(e.to_string()),

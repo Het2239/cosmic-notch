@@ -11,12 +11,25 @@ pub mod keyboard;
 pub mod network;
 pub mod panel;
 pub mod power;
+pub mod privacy;
 pub mod sound;
 pub mod tray;
 pub mod windows;
 pub mod workspaces;
 
 use zbus::Connection;
+
+/// Data is waiting on a Wayland socket (a zero-timeout poll). The event
+/// loops on their own connections use it to tell tokio the socket is
+/// drained: with the system libwayland backend (which `gdk4-wayland` turns
+/// on), an empty read still returns success, and without this check they
+/// would spin.
+pub fn wl_pending(fd: &impl std::os::fd::AsRawFd) -> bool {
+    let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd, no waiting.
+    let n = unsafe { libc::poll(&mut p, 1, 0) };
+    n > 0 && p.revents & libc::POLLIN != 0
+}
 
 use crate::runtime;
 

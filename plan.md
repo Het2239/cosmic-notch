@@ -618,3 +618,100 @@ Send and receive files and text with the phone over the local network.
 - **Peeks:** slim (one line, today) or card (icon, title, body).
 - **Tabs:** `[tabs] order = ["home", "music", "calendar", "mail", "control", "ai"]`; leaving one out hides it.
 
+
+
+**As built (phase 15):** the user preferred a new player layout to the retro styles.
+- **Music tab** (`ui/views/media.rs`):
+  - The cover sits big on the left, with the title and artist under it.
+  - Top right: the player switcher, the bars and the lyrics.
+  - Bottom right: a wave seek bar, the times, and shuffle / previous / play / next / repeat.
+  - Shuffle and repeat use MPRIS `Shuffle` / `LoopStatus` and are hidden for players without them, such as browsers.
+- **Lyrics** (`ui/views/lyric_scroll.rs`):
+  - A column whose current line glides to the middle (ease-out, 450 ms); the lines around it dim with distance.
+  - The top and bottom edges fade through a GSK mask (`FadeBin`).
+  - Plain lyrics show the same way, scrolled by hand.
+- **Wave seek bar** (`ui/views/wave.rs`):
+  - Three translucent layers up to the playhead. The outline comes from the song's name (the audio isn't decoded), so each song keeps its shape.
+  - It sways while playing and settles when paused. Click or drag to seek.
+- **Record:** clicking the cover turns it into a vinyl record (`ui/views/vinyl.rs`). The album art becomes the label; there are grooves, and the sheen stays put while the disc turns.
+  - It turns at 33⅓ rpm while playing, spins up in about half a second and coasts to a stop on pause.
+  - A click switches back; the choice is kept in the data dir's `music-disc` marker file.
+- **Background:** the open Music tab fills with the album's colour (`Fill::Tinted`), dimmed so white text stays readable.
+- **Debug:** `COSMIC_NOTCH_DEBUG_MUSIC=1` plays a made-up song with synced lyrics.
+
+### 11.9 Mac look and privacy dots (phase 16)
+**As built:** `[notch] look = "mac"` (the default) or `"cosmic"`. Changing it applies on save.
+- **Icons** (`ui/look.rs`, `ui/icon_set.rs`, `assets/icons/`):
+  - 135 Phosphor icons (MIT), saved under the freedesktop names the code already uses.
+  - At startup they are written as a small `CosmicNotch` icon theme in the cache dir, which inherits from the desktop's theme so app icons still come from there.
+  - The notch's own `gtk-icon-theme-name` setting switches to it. Only this process is affected.
+- **Font:** Inter (OFL, `assets/fonts/`) is added to fontconfig for this process only, before GTK starts.
+- **Accent and CSS:** macOS's system blue (#0A84FF) replaces COSMIC's accent. CSS on top gives:
+  - macOS-like weights and tracking;
+  - a segmented tab bar;
+  - frosted Control Center tiles;
+  - white music controls.
+- **Glass** (`ui/shape.rs` `set_glass`, `ui/blur.rs`):
+  - The closed notch stays solid black.
+  - Opening, it turns to smoked glass (64 % opaque) with a top sheen and a hairline edge. The album tint in Music becomes tinted glass.
+  - Real blur comes from cosmic-comp through `ext_background_effect_v1`, sent on GTK's own Wayland connection (`gdk4-wayland`). The blur region follows the pill each frame, with corners made of 2 px strips.
+  - Without the protocol the glass is 88 % opaque instead.
+- **Privacy dots** (`system/privacy.rs`):
+  - The closed notch shows a red dot at its right end while the camera is in use, and an orange one for the microphone alone. A peek says "Camera on · <app>".
+  - Camera: polls `uvcvideo`'s module refcount each second. It must stay up for two polls, so PipeWire probes don't flash. The app is found from `/proc/*/fd`, skipping PipeWire and WirePlumber.
+  - Mic: an ALSA capture substream in the RUNNING state.
+  - `COSMIC_NOTCH_DEBUG_CAMERA=1` fakes the camera.
+
+### 11.10 Camera mirror and resource use (phase 16)
+**Camera mirror** (`camera.rs`, `ui/views/camera.rs`):
+- A Camera square in Control (next to Lock, Screenshot and Power) opens a live, mirrored preview with a shutter button.
+- Photos are full size, saved to `~/Pictures/Camera/Photo <time>.jpg`.
+- The preview is `gst-launch-1.0 v4l2src ! decodebin ! … ! fdsink`, piping 480×270 RGBx frames at 15 fps into a `gtk::Picture`.
+- A photo stops the preview, takes 12 frames so the exposure settles, keeps the last one, then restarts the preview.
+- The camera runs only while the page shows. It stops on Back, on another tab, or when the notch closes.
+- If another app holds the camera, the page says so (from the privacy watcher) and retries once it's free.
+- The privacy watcher names our own `gst-launch` child "Mirror".
+- `COSMIC_NOTCH_DEBUG_CAMSRC=test` shows a test pattern; `COSMIC_NOTCH_DEBUG_EXPAND=control:camera` opens the page.
+
+**Resource use (measured 19 Dec 2026):** release build, one core = 100 %.
+
+| State | CPU |
+|---|---|
+| Closed, idle or with music | 0.4 % |
+| Control or Home open | 0.2–0.7 % |
+| Music open | 10 % |
+| Music open, record view | 16 % |
+| Camera mirror (GStreamer included) | 7 % |
+
+- RSS is about 180 MB, about 55 MB of it the process's own memory; the rest is shared GTK and Mesa libraries.
+- **Fixed:** turning on `gdk4-wayland` switched every Wayland connection to the system libwayland backend. There an empty read reports success, so the clipboard, windows and workspaces loops never cleared tokio's readiness and each spun a full core (300 % in all). `system::wl_pending` now polls the socket before clearing.
+- **Why Music costs more:** with GTK 4.14's NGL renderer, each repaint of the open notch costs a few ms of main-thread time, whatever moved.
+- **What keeps it down:**
+  - The pill's path, glass and edge are cached render nodes, so GTK's node diff sees them unchanged.
+  - The wave draws with GSK paths, not Cairo.
+  - The record turns one pre-rendered texture.
+  - Bars, wave and record draw on the same 30 fps slots (`bars::FRAME_US`) and so share each repaint.
+- **Renderers compared on the record view:** NGL 38 %, GL 75 %, Vulkan 95 %. NGL stays.
+
+### 11.11 Voice and accent picker
+- The AI tab's header has a settings button that swaps the chat for a **Voice** page (`ui/views/voice_settings.rs`). It's a page rather than a popover, so the notch can't close under the pointer.
+- **Accent:** American, British, Indian or Australian. Each sets `languageCode` and adds a line to the voice prompt (`gemini/voices.rs`), since native-audio models follow the prompt more closely than the code.
+- **Voice:** all 30 Gemini Live prebuilt voices, with Google's one-word styles, filterable by female or male.
+- **Saving:** a pick writes `[gemini] voice` / `accent` to `config.toml` and applies to the next voice chat.
+- **Play sample:** a short Live session with `Setup.sample`. It sends the line as a typed turn, never sends the mic, plays the answer, then closes.
+- **Tests:** `live_voice_sample` (opt-in) checks that a typed line comes back as audio.
+- **Debug:** `COSMIC_NOTCH_DEBUG_EXPAND=gemini:voice` opens the page.
+
+### 11.12 Start at login, one at a time
+- `scripts/autostart.sh [install|start|stop|restart|status|uninstall]`.
+  - **install:** builds a release and installs it to `~/.local/bin/cosmic-notch`, adds the launcher `~/.local/bin/cosmic-notch-session` and `~/.config/autostart/cosmic-notch.desktop`, then starts the notch if none runs.
+  - **Login:** systemd's XDG autostart generator turns the entry into `app-cosmic\x2dnotch@autostart.service`, tied to the graphical session, so logout stops it.
+- **One at a time:**
+  - The notch owns `org.cosmicnotch.Notch` on D-Bus (GApplication). A second launch hands its command over and exits in about 30 ms.
+  - The launcher also holds a flock, so a second launcher exits too.
+- **Crashes:** the launcher restarts a crashed notch, up to 5 times in 2 minutes. Then it gives up and runs `restore-panel`, so the desktop keeps a bar.
+  - It doesn't restart when the session is gone (logout) or after a normal quit.
+  - The log is `~/.local/state/cosmic-notch/notch.log`.
+- **`cosmic-notch quit`:** closes the running notch through the normal shutdown.
+- **Helpers die with the notch:** `pactl subscribe` and the GStreamer pipelines get `PR_SET_PDEATHSIG` (`ui::die_with_notch`). Before, every exit or crash left an orphaned `pactl` behind.
+- **build.rs:** reruns when `HOME` changes, since the rpath is built from it.

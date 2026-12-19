@@ -6,6 +6,9 @@
 use std::cell::Cell;
 
 use gtk::prelude::*;
+
+/// Animation frame length (30 fps); the wave seek bar uses the same slots.
+pub const FRAME_US: i64 = 33_333;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 
@@ -105,8 +108,9 @@ impl Bars {
             let id = self.add_tick_callback(|bars, clock| {
                 let imp = bars.imp();
                 let now = clock.frame_time();
-                if now - imp.last_draw.get() >= 33_000 {
-                    imp.last_draw.set(now);
+                // Whole 30 fps slots of the frame clock, shared with the wave.
+                let slot = now / FRAME_US;
+                if imp.last_draw.replace(slot) != slot {
                     imp.t.set(now as f64 / 1e6);
                     bars.queue_draw();
                 }

@@ -359,6 +359,7 @@ async fn spawn_recorder(fd: &OwnedFd, node: u32, file: &Path, enc: &str) -> Resu
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
+            crate::ui::die_with_notch()?;
             if libc::dup2(raw, 3) < 0 {
                 return Err(std::io::Error::last_os_error());
             }

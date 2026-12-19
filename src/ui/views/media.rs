@@ -1,55 +1,62 @@
-//! The Music tab (plan.md 2.3), laid out like a Dynamic Island player:
+//! The Music tab (plan.md 2.3, 11.8): the cover on the left, the lyrics
+//! gliding at the top right, and the wave seek bar and controls at the
+//! bottom right. The notch behind it takes on the album's colour.
 //!
 //! ```text
-//!  [cover]  Title                         [bars]
-//!           Artist                    Player ⇄
-//!        ── current lyric line (slides up) ──
-//!              next line, dimmed
-//!  1:23 ━━━━━━━━━━●────────────────────── -2:10
-//!               ⏮      ⏯      ⏭
+//!  ┌────────┐  YouTube Music ⇄                   ▂▅▃
+//!  │        │    previous line
+//!  │ cover  │    THE LINE BEING SUNG
+//!  │        │    next line
+//!  └────────┘  ∿∿∿∿∿∿∿∿∿∿∿●──────────────────────
+//!  Title       1:23                         -2:10
+//!  Artist        ⤨     ⏮     ⏯     ⏭     ⟲
 //! ```
 //!
-//! Every size here is fixed, so artwork of any shape can't shift the layout.
+//! Every size here is fixed, so artwork or lyrics can't shift the layout.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
+use gtk::gdk;
 use gtk::prelude::*;
-use gtk::{gdk, glib};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::bars::Bars;
+use super::lyric_scroll::LyricScroll;
+use super::vinyl::Vinyl;
+use super::wave::WaveSeek;
 use crate::lyrics::Lyrics;
-use crate::media::{Command, MediaState, Status, Track};
+use crate::media::{Command, MediaState, Repeat, Status, Track};
 
-const COVER: i32 = 64;
+const COVER: i32 = 172;
+const LYRICS_H: i32 = 112;
 
 pub struct MediaView {
     pub root: gtk::Stack,
     cover: gtk::Image,
+    /// The cover as a turning record; a click on either switches.
+    vinyl: Vinyl,
     title: gtk::Label,
     artist: gtk::Label,
     bars: Bars,
     player: gtk::Button,
-    scale: gtk::Scale,
+    lyrics: LyricScroll,
+    wave: WaveSeek,
     elapsed: gtk::Label,
     remaining: gtk::Label,
+    shuffle: gtk::Button,
     prev: gtk::Button,
     play: gtk::Button,
     next: gtk::Button,
-    lyrics: gtk::Box,
-    /// Two pages that take turns, so a new line slides up over the old one.
-    ly_stack: gtk::Stack,
-    ly_pages: [gtk::Label; 2],
-    ly_next: gtk::Label,
-    /// Index of the line on screen, and which page holds it.
-    ly_shown: Cell<Option<Option<usize>>>,
-    ly_page: Cell<usize>,
-    /// Ignore position updates while the user drags the seek bar.
-    seeking_until: Rc<Cell<Option<Instant>>>,
-    /// Suppresses `change-value` handling while we move the bar ourselves.
-    updating: Rc<Cell<bool>>,
+    repeat: gtk::Button,
+    /// What the shuffle and repeat buttons would set next.
+    shuffle_on: Rc<Cell<bool>>,
+    repeat_now: Rc<Cell<Repeat>>,
+    /// The song shown (for its wave outline), and its length in µs.
+    song: std::cell::RefCell<String>,
+    length_us: Rc<Cell<i64>>,
+    /// Lyrics are on screen for this song, and synced.
+    synced: Cell<bool>,
 }
 
 impl MediaView {
@@ -65,149 +72,148 @@ impl MediaView {
         empty.set_margin_bottom(28);
         root.add_named(&empty, Some("empty"));
 
-        // Header: cover, title/artist, bars + player switcher.
+        // ---- left: the cover, and the song under it
         let cover = gtk::Image::new();
         cover.add_css_class("notch-cover");
+        cover.add_css_class("big");
         cover.set_pixel_size(COVER);
         cover.set_size_request(COVER, COVER);
         cover.set_overflow(gtk::Overflow::Hidden);
-        cover.set_valign(gtk::Align::Center);
-
+        let vinyl = Vinyl::new(COVER);
+        let art = gtk::Stack::new();
+        art.set_transition_type(gtk::StackTransitionType::Crossfade);
+        art.set_transition_duration(280);
+        art.add_named(&cover, Some("cover"));
+        art.add_named(&vinyl, Some("disc"));
+        art.set_visible_child_name(if disc_saved() { "disc" } else { "cover" });
+        art.set_tooltip_text(Some("Click to switch between the cover and the record"));
+        art.set_cursor_from_name(Some("pointer"));
+        let click = gtk::GestureClick::new();
+        let a = art.clone();
+        click.connect_released(move |g, _, _, _| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let disc = a.visible_child_name().as_deref() != Some("disc");
+            a.set_visible_child_name(if disc { "disc" } else { "cover" });
+            save_disc(disc);
+        });
+        art.add_controller(click);
         let title = ellipsized("notch-title");
         let artist = ellipsized("notch-artist");
-        let names = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        names.set_valign(gtk::Align::Center);
-        names.set_hexpand(true);
-        names.append(&title);
-        names.append(&artist);
+        let left = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        left.set_size_request(COVER, -1);
+        left.set_hexpand(false);
+        left.append(&art);
+        art.set_margin_bottom(8);
+        left.append(&title);
+        left.append(&artist);
 
-        let bars = Bars::new();
-        bars.set_halign(gtk::Align::End);
+        // ---- top right: the player, the bars and the lyrics
         let player = gtk::Button::new();
         player.add_css_class("notch-player");
-        player.set_halign(gtk::Align::End);
         player.set_tooltip_text(Some("Switch player"));
         player.set_focus_on_click(false);
-        let side = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        side.set_valign(gtk::Align::Center);
-        side.append(&bars);
-        side.append(&player);
+        player.set_halign(gtk::Align::Start);
+        let bars = Bars::new();
+        bars.set_halign(gtk::Align::End);
+        bars.set_hexpand(true);
+        bars.set_valign(gtk::Align::Center);
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        top.append(&player);
+        top.append(&bars);
+        let lyrics = LyricScroll::new(LYRICS_H);
 
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 14);
-        header.append(&cover);
-        header.append(&names);
-        header.append(&side);
+        // ---- bottom right: the wave seek bar, times and controls
+        let length_us: Rc<Cell<i64>> = Rc::default();
+        let wave = {
+            let (cmd, len) = (cmd.clone(), length_us.clone());
+            WaveSeek::new(move |f| {
+                let _ = cmd.send(Command::Seek((f * len.get() as f64) as i64));
+            })
+        };
+        let elapsed = time_label(0.0);
+        let remaining = time_label(1.0);
+        remaining.set_hexpand(true);
+        let times = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        times.append(&elapsed);
+        times.append(&remaining);
 
-        // Lyrics strip.
-        let ly_pages = [lyric_label(), lyric_label()];
-        let ly_stack = gtk::Stack::new();
-        ly_stack.set_transition_type(gtk::StackTransitionType::SlideUp);
-        ly_stack.set_transition_duration(260);
-        ly_stack.set_vhomogeneous(true);
-        ly_stack.add_named(&ly_pages[0], Some("0"));
-        ly_stack.add_named(&ly_pages[1], Some("1"));
-        let ly_next = gtk::Label::new(None);
-        ly_next.add_css_class("notch-lyric-next");
-        ly_next.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        ly_next.set_max_width_chars(1);
-        ly_next.set_hexpand(true);
-        let lyrics = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        lyrics.add_css_class("notch-lyrics");
-        lyrics.append(&ly_stack);
-        lyrics.append(&ly_next);
-        lyrics.set_visible(false);
-
-        // Seek bar with elapsed / remaining time on either side.
-        let elapsed = time_label();
-        let remaining = time_label();
-        remaining.set_xalign(1.0);
-        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
-        scale.add_css_class("notch-seek");
-        scale.set_draw_value(false);
-        scale.set_hexpand(true);
-        let seek = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        seek.append(&elapsed);
-        seek.append(&scale);
-        seek.append(&remaining);
-
-        // Controls.
+        let shuffle = icon_button("media-playlist-shuffle-symbolic", "Shuffle");
+        shuffle.add_css_class("notch-toggle");
         let prev = icon_button("media-skip-backward-symbolic", "Previous");
         let play = icon_button("media-playback-start-symbolic", "Play or pause");
         play.add_css_class("notch-play");
         let next = icon_button("media-skip-forward-symbolic", "Next");
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 28);
-        controls.set_halign(gtk::Align::Center);
-        controls.append(&prev);
-        controls.append(&play);
-        controls.append(&next);
+        let repeat = icon_button("media-playlist-repeat-symbolic", "Repeat");
+        repeat.add_css_class("notch-toggle");
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        controls.set_homogeneous(true);
+        for b in [&shuffle, &prev, &play, &next, &repeat] {
+            b.set_halign(gtk::Align::Center);
+            controls.append(b);
+        }
 
-        let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        page.append(&header);
-        page.append(&lyrics);
-        page.append(&seek);
-        page.append(&controls);
+        let right = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        right.set_hexpand(true);
+        right.append(&top);
+        right.append(&lyrics.widget);
+        right.append(&wave.root);
+        right.append(&times);
+        right.append(&controls);
+
+        let page = gtk::Box::new(gtk::Orientation::Horizontal, 20);
+        page.add_css_class("music-page");
+        page.append(&left);
+        page.append(&right);
         root.add_named(&page, Some("player"));
         root.set_visible_child_name("empty");
 
-        // Commands.
+        // ---- commands
         for (button, command) in [(&prev, Command::Previous), (&play, Command::PlayPause), (&next, Command::Next)] {
             let cmd = cmd.clone();
             button.connect_clicked(move |_| {
                 let _ = cmd.send(command.clone());
             });
         }
+        let shuffle_on: Rc<Cell<bool>> = Rc::default();
         {
-            let cmd = cmd.clone();
-            player.connect_clicked(move |_| {
-                let _ = cmd.send(Command::CyclePlayer);
+            let (cmd, on) = (cmd.clone(), shuffle_on.clone());
+            shuffle.connect_clicked(move |_| {
+                let _ = cmd.send(Command::SetShuffle(!on.get()));
             });
         }
-
-        // Seeking: debounce, and hold off position updates while dragging.
-        let seeking_until = Rc::new(Cell::new(None));
-        let updating = Rc::new(Cell::new(false));
-        let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+        let repeat_now = Rc::new(Cell::new(Repeat::Off));
         {
-            let (seeking_until, updating) = (seeking_until.clone(), updating.clone());
-            scale.connect_change_value(move |_, _, value| {
-                if updating.get() {
-                    return glib::Propagation::Proceed;
-                }
-                seeking_until.set(Some(Instant::now() + Duration::from_millis(900)));
-                if let Some(id) = pending.take() {
-                    id.remove();
-                }
-                let (cmd, pending2) = (cmd.clone(), pending.clone());
-                let id = glib::timeout_add_local_once(Duration::from_millis(120), move || {
-                    pending2.replace(None);
-                    let _ = cmd.send(Command::Seek((value.max(0.0) * 1e6) as i64));
-                });
-                pending.replace(Some(id));
-                glib::Propagation::Proceed
+            let (cmd, now) = (cmd.clone(), repeat_now.clone());
+            repeat.connect_clicked(move |_| {
+                let _ = cmd.send(Command::SetRepeat(now.get().next()));
             });
         }
+        player.connect_clicked(move |_| {
+            let _ = cmd.send(Command::CyclePlayer);
+        });
 
         Self {
             root,
             cover,
+            vinyl,
             title,
             artist,
             bars,
             player,
-            scale,
+            lyrics,
+            wave,
             elapsed,
             remaining,
+            shuffle,
             prev,
             play,
             next,
-            lyrics,
-            ly_stack,
-            ly_pages,
-            ly_next,
-            ly_shown: Cell::new(None),
-            ly_page: Cell::new(0),
-            seeking_until,
-            updating,
+            repeat,
+            shuffle_on,
+            repeat_now,
+            song: Default::default(),
+            length_us,
+            synced: Cell::new(false),
         }
     }
 
@@ -215,6 +221,8 @@ impl MediaView {
         let Some(t) = &st.active else {
             self.root.set_visible_child_name("empty");
             self.bars.set_playing(false);
+            self.wave.set_playing(false);
+            self.vinyl.set_playing(false);
             return;
         };
         self.root.set_visible_child_name("player");
@@ -225,20 +233,42 @@ impl MediaView {
         self.player.set_label(&if switchable { format!("{}  ⇄", t.identity) } else { t.identity.clone() });
         self.player.set_sensitive(switchable);
 
+        let key = format!("{}|{}", t.artist, t.title);
+        if *self.song.borrow() != key {
+            self.wave.set_song(&key);
+            self.song.replace(key);
+        }
+
         let playing = t.status == Status::Playing;
         self.bars.set_playing(playing);
+        self.wave.set_playing(playing);
+        self.vinyl.set_playing(playing);
         self.play.set_icon_name(if playing { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" });
         self.play.set_sensitive(t.can_play_pause);
         self.prev.set_sensitive(t.can_prev);
         self.next.set_sensitive(t.can_next);
 
-        let len = t.length_us.unwrap_or(0) as f64 / 1e6;
-        self.scale.set_sensitive(t.can_seek && len > 0.0);
-        self.updating.set(true);
-        self.scale.set_range(0.0, len.max(1.0));
-        self.updating.set(false);
-        // A real position change (seek, new song) ends the drag hold-off.
-        self.seeking_until.set(None);
+        // Shuffle and repeat only where the player offers them.
+        self.shuffle.set_opacity(if t.shuffle.is_some() { 1.0 } else { 0.0 });
+        self.shuffle.set_sensitive(t.shuffle.is_some());
+        let on = t.shuffle.unwrap_or(false);
+        self.shuffle_on.set(on);
+        set_class(&self.shuffle, "on", on);
+        self.repeat.set_opacity(if t.repeat.is_some() { 1.0 } else { 0.0 });
+        self.repeat.set_sensitive(t.repeat.is_some());
+        let r = t.repeat.unwrap_or(Repeat::Off);
+        self.repeat_now.set(r);
+        set_class(&self.repeat, "on", r != Repeat::Off);
+        self.repeat.set_icon_name(if r == Repeat::Track { "media-playlist-repeat-song-symbolic" } else { "media-playlist-repeat-symbolic" });
+        self.repeat.set_tooltip_text(Some(match r {
+            Repeat::Off => "Repeat: off",
+            Repeat::Playlist => "Repeat: all",
+            Repeat::Track => "Repeat: this song",
+        }));
+
+        let len = t.length_us.unwrap_or(0);
+        self.length_us.set(len);
+        self.wave.root.set_sensitive(t.can_seek && len > 0);
         self.tick(t, None, 0);
     }
 
@@ -247,41 +277,36 @@ impl MediaView {
             Some(t) => self.cover.set_paintable(Some(t)),
             None => self.cover.set_icon_name(Some("audio-x-generic-symbolic")),
         }
-        self.bars.set_color(tint);
+        self.vinyl.set_art(texture, tint);
+        self.bars.set_color(tint.map(lighten));
+        self.wave.set_color(tint.map(lighten));
     }
 
-    /// Shows or hides the lyrics strip. Returns true if its visibility changed
-    /// (the notch then resizes to fit).
+    /// New lyrics for the song (None: none, or still looking). The strip
+    /// keeps its size either way; returns whether the notch must resize
+    /// (it never does now, but callers still ask).
     pub fn set_lyrics(&self, lyrics: Option<&Lyrics>) -> bool {
-        let was = self.lyrics.is_visible();
-        self.ly_shown.set(None);
         match lyrics {
             Some(l) if !l.synced.is_empty() => {
-                self.lyrics.set_visible(true);
-                self.show_line("♪", l.synced.first().map_or("", |(_, s)| s.as_str()), false);
+                let lines: Vec<&str> = l.synced.iter().map(|(_, s)| s.as_str()).collect();
+                self.lyrics.set_lines(&lines, true);
+                self.synced.set(true);
+            }
+            Some(Lyrics { plain: Some(p), .. }) if !p.trim().is_empty() => {
+                let lines: Vec<&str> = p.lines().filter(|l| !l.trim().is_empty()).collect();
+                self.lyrics.set_lines(&lines, false);
+                self.synced.set(false);
             }
             Some(_) => {
-                self.lyrics.set_visible(true);
-                self.show_line("Lyrics aren't synced for this song", "", false);
+                self.lyrics.show_message("No lyrics for this song");
+                self.synced.set(false);
             }
-            None => self.lyrics.set_visible(false),
+            None => {
+                self.lyrics.show_message("♪");
+                self.synced.set(false);
+            }
         }
-        was != self.lyrics.is_visible()
-    }
-
-    /// Puts `line` on screen; with `animate`, it slides up over the old one.
-    fn show_line(&self, line: &str, next: &str, animate: bool) {
-        let page = if animate { 1 - self.ly_page.get() } else { self.ly_page.get() };
-        let line = if line.trim().is_empty() { "♪" } else { line };
-        self.ly_pages[page].set_label(line);
-        self.ly_stack.set_transition_type(if animate {
-            gtk::StackTransitionType::SlideUp
-        } else {
-            gtk::StackTransitionType::None
-        });
-        self.ly_stack.set_visible_child_name(if page == 0 { "0" } else { "1" });
-        self.ly_page.set(page);
-        self.ly_next.set_label(next);
+        false
     }
 
     /// Moves the seek bar and lyrics to the current position. Called a few
@@ -290,27 +315,51 @@ impl MediaView {
         let pos = t.position_now();
         let secs = pos as f64 / 1e6;
         let len = t.length_us.unwrap_or(0) as f64 / 1e6;
-        let dragging = self.seeking_until.get().is_some_and(|u| Instant::now() < u);
-        if !dragging {
-            self.updating.set(true);
-            self.scale.set_value(secs);
-            self.updating.set(false);
-            self.elapsed.set_label(&fmt_time(secs));
-            self.remaining.set_label(&if len > 0.0 { format!("-{}", fmt_time(len - secs)) } else { String::new() });
-        }
+        self.wave.set_fraction(if len > 0.0 { secs / len } else { 0.0 });
+        self.elapsed.set_label(&fmt_time(secs));
+        self.remaining.set_label(&if len > 0.0 { format!("-{}", fmt_time(len - secs)) } else { String::new() });
 
-        if let Some(l) = lyrics.filter(|l| !l.synced.is_empty()) {
-            let idx = l.line_at(pos / 1000 + offset_ms);
-            if self.ly_shown.get() != Some(idx) {
-                let first = self.ly_shown.get().is_none();
-                self.ly_shown.set(Some(idx));
-                let line = |i: usize| l.synced.get(i).map_or("", |(_, s)| s.as_str());
-                match idx {
-                    Some(i) => self.show_line(line(i), line(i + 1), !first),
-                    None => self.show_line("♪", line(0), !first),
-                }
-            }
+        if self.synced.get()
+            && let Some(l) = lyrics.filter(|l| !l.synced.is_empty())
+        {
+            self.lyrics.set_current(l.line_at(pos / 1000 + offset_ms), true);
         }
+    }
+}
+
+/// Whether the record (not the cover) shows: kept across restarts as a
+/// marker file in the data dir.
+fn disc_marker() -> std::path::PathBuf {
+    gtk::glib::user_data_dir().join("cosmic-notch").join("music-disc")
+}
+
+fn disc_saved() -> bool {
+    disc_marker().exists()
+}
+
+fn save_disc(on: bool) {
+    let p = disc_marker();
+    if on {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&p, b"");
+    } else {
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
+/// The album's colour, lifted so it reads on the darker tinted notch.
+fn lighten(c: gdk::RGBA) -> gdk::RGBA {
+    let mix = |x: f32| x + (1.0 - x) * 0.35;
+    gdk::RGBA::new(mix(c.red()), mix(c.green()), mix(c.blue()), 1.0)
+}
+
+fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    if on {
+        w.add_css_class(class);
+    } else {
+        w.remove_css_class(class);
     }
 }
 
@@ -324,27 +373,11 @@ fn ellipsized(class: &str) -> gtk::Label {
     l
 }
 
-fn lyric_label() -> gtk::Label {
-    let l = gtk::Label::new(None);
-    l.add_css_class("notch-lyric");
-    l.set_justify(gtk::Justification::Center);
-    l.set_wrap(true);
-    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    l.set_lines(2);
-    l.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    l.set_max_width_chars(1);
-    l.set_hexpand(true);
-    // Two lines' height always, so the strip doesn't jump between lines.
-    l.set_size_request(-1, 46);
-    l.set_valign(gtk::Align::Center);
-    l
-}
-
-fn time_label() -> gtk::Label {
+fn time_label(xalign: f32) -> gtk::Label {
     let l = gtk::Label::new(None);
     l.add_css_class("notch-time");
     l.set_width_chars(6);
-    l.set_xalign(0.0);
+    l.set_xalign(xalign);
     l
 }
 

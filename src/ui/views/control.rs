@@ -153,6 +153,8 @@ pub struct ControlView {
     monitor: super::monitor::MonitorPage,
     on_monitor: RefCell<Option<OnShown>>,
     monitor_shown: Cell<bool>,
+    /// The camera mirror sub-page.
+    camera: Rc<super::camera::CameraPage>,
 }
 
 /// A tile: a round icon button and a text area. Wi-Fi and Bluetooth toggle
@@ -309,11 +311,13 @@ impl ControlView {
 
         let lock = square_button("system-lock-screen-symbolic", "Lock");
         let shot = square_button("applets-screenshooter-symbolic", "Screenshot");
+        let camera_b = square_button("camera-web-symbolic", "Camera mirror");
         let power_b = square_button("system-shutdown-symbolic", "Power");
-        let squares = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let squares = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         squares.set_homogeneous(true);
         squares.append(&lock);
         squares.append(&shot);
+        squares.append(&camera_b);
         squares.append(&power_b);
 
         let main = grid();
@@ -425,6 +429,8 @@ impl ControlView {
         pages.add_named(&more, Some("more"));
         pages.add_named(&list_page, Some("list"));
         pages.add_named(&power_page, Some("power"));
+        let camera = super::camera::CameraPage::new(back_button());
+        pages.add_named(&camera.root, Some("camera"));
         // ---- page 3: the system monitor
         let monitor = super::monitor::MonitorPage::new();
         pages.add_named(&monitor.root, Some("stats"));
@@ -575,6 +581,7 @@ impl ControlView {
             monitor,
             on_monitor: RefCell::new(None),
             monitor_shown: Cell::new(false),
+            camera,
         });
         view.me.replace(Rc::downgrade(&view));
         let weak = Rc::downgrade(&view);
@@ -585,6 +592,18 @@ impl ControlView {
             }
         });
         view.wire(&lock, &shot, &power_b, [&apps, &overview, &settings], &list_back, &power_back, &pw_connect);
+        let weak = Rc::downgrade(&view);
+        camera_b.connect_clicked(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.show_named("camera", gtk::StackTransitionType::Crossfade);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.camera.back.connect_clicked(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.close_subpage();
+            }
+        });
         view.watch_files();
         view.refresh_all();
         view.refresh_clock();
@@ -777,7 +796,7 @@ impl ControlView {
         self.show_named(PAGES[i], dir);
     }
 
-    fn show_named(&self, name: &str, transition: gtk::StackTransitionType) {
+    pub fn show_named(&self, name: &str, transition: gtk::StackTransitionType) {
         self.pages.set_transition_type(transition);
         self.pages.set_visible_child_name(name);
         let paged = PAGES.contains(&name);
@@ -793,6 +812,11 @@ impl ControlView {
         }
         if name != "power" {
             self.disarm();
+        }
+        if name == "camera" {
+            self.camera.start();
+        } else {
+            self.camera.stop();
         }
         let shown = name == "stats";
         if self.monitor_shown.replace(shown) != shown
@@ -820,6 +844,19 @@ impl ControlView {
         self.pw_row.set_visible(false);
         self.pw_ssid.replace(None);
         self.show_named(PAGES[self.page.get()], gtk::StackTransitionType::Crossfade);
+    }
+
+    /// The Control tab is no longer showing: the camera goes off, and its
+    /// page with it.
+    pub fn hidden(&self) {
+        if self.pages.visible_child_name().as_deref() == Some("camera") {
+            self.close_subpage();
+        }
+    }
+
+    /// Another app has the camera (None: it's free), for the mirror page.
+    pub fn set_camera_user(&self, app: Option<String>) {
+        self.camera.set_in_use_by(app);
     }
 
     /// Back to the first page (when the notch closes).

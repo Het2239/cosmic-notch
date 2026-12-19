@@ -43,6 +43,15 @@ pub enum Fill {
     Black,
     AccentSoft(gdk::RGBA),
     AccentFull(gdk::RGBA),
+    /// The open Music tab: the album's colour, kept dark enough for white text.
+    Tinted(gdk::RGBA),
+}
+
+/// `c` scaled down so its brightness is at most `max` (0–1).
+pub fn dim_to(c: gdk::RGBA, max: f32) -> gdk::RGBA {
+    let lum = 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue();
+    let k = if lum > max { max / lum } else { 1.0 };
+    gdk::RGBA::new(c.red() * k, c.green() * k, c.blue() * k, 1.0)
 }
 
 mod imp {
@@ -59,6 +68,9 @@ mod imp {
         pub fill: Cell<Fill>,
         /// AI glow: intensity 0..1 and gradient rotation in degrees.
         pub glow: Cell<(f32, f32)>,
+        /// Glass look: the fill's opacity once fully open (None: solid).
+        pub glass: Cell<Option<f32>>,
+        pub cache: RefCell<Option<BgCache>>,
     }
 
     #[glib::object_subclass]
@@ -103,9 +115,19 @@ mod imp {
                 return;
             }
             let surface_w = obj.width() as f32;
-            let path = pill_path(&g, surface_w);
             let (bx, by, bw, bh) = g.bounds(surface_w);
-            let bounds = graphene::Rect::new(bx, by, bw, bh);
+            // The pill's path and background are kept while nothing about
+            // them changes. GTK compares render nodes by identity, so reusing
+            // them lets a moving wave or lyric repaint just its own strip
+            // instead of the whole glass pill.
+            let key = BgKey { geom: Geom { alpha: 1.0, idle_alpha: 0.0, ..g }, surface_w, fill: self.fill.get(), glass: self.glass.get() };
+            let cached = self.cache.borrow().as_ref().is_some_and(|c| c.key == key);
+            if !cached {
+                self.cache.replace(Some(build_cache(key)));
+            }
+            let cache_ref = self.cache.borrow();
+            let cache = cache_ref.as_ref().expect("cache");
+            let path = cache.path.clone();
 
             snapshot.push_opacity(g.alpha.clamp(0.0, 1.0) as f64);
 
@@ -129,33 +151,7 @@ mod imp {
 
             snapshot.push_fill(&path, gsk::FillRule::Winding);
 
-            let black = gdk::RGBA::new(0.0, 0.0, 0.0, 1.0);
-            match self.fill.get() {
-                Fill::Black => snapshot.append_color(&black, &bounds),
-                Fill::AccentSoft(c) => {
-                    snapshot.append_color(&black, &bounds);
-                    let glow = gdk::RGBA::new(c.red(), c.green(), c.blue(), 0.42);
-                    let clear = gdk::RGBA::new(c.red(), c.green(), c.blue(), 0.0);
-                    snapshot.append_radial_gradient(
-                        &bounds,
-                        &graphene::Point::new(surface_w / 2.0, by + bh),
-                        (bw * 0.55).max(1.0),
-                        (bh * 1.1).max(1.0),
-                        0.0,
-                        1.0,
-                        &[gsk::ColorStop::new(0.0, glow), gsk::ColorStop::new(1.0, clear)],
-                    );
-                }
-                Fill::AccentFull(c) => {
-                    let dark = gdk::RGBA::new(c.red() * 0.35, c.green() * 0.35, c.blue() * 0.35, 1.0);
-                    snapshot.append_linear_gradient(
-                        &bounds,
-                        &graphene::Point::new(bx, by),
-                        &graphene::Point::new(bx + bw, by + bh),
-                        &[gsk::ColorStop::new(0.0, c), gsk::ColorStop::new(1.0, dark)],
-                    );
-                }
-            }
+            snapshot.append_node(&cache.bg);
 
             for (child, a) in [(&self.idle, g.idle_alpha), (&self.expanded, g.expanded_alpha)] {
                 if a > 0.01
@@ -168,6 +164,10 @@ mod imp {
 
             snapshot.pop(); // fill clip
 
+            if let Some(edge) = &cache.edge {
+                snapshot.append_node(edge);
+            }
+
             // A crisp gradient edge on top of the glow.
             if let Some((area, centre)) = &ring {
                 snapshot.push_stroke(&path, &gsk::Stroke::new(1.5));
@@ -177,6 +177,121 @@ mod imp {
             snapshot.pop(); // opacity
         }
     }
+}
+
+/// What the cached background depends on.
+#[derive(Clone, Copy, PartialEq)]
+pub struct BgKey {
+    geom: Geom,
+    surface_w: f32,
+    fill: Fill,
+    glass: Option<f32>,
+}
+
+pub struct BgCache {
+    key: BgKey,
+    path: gsk::Path,
+    /// The fill inside the pill (colour, gradient, glass sheen).
+    bg: gsk::RenderNode,
+    /// The glass hairline around it.
+    edge: Option<gsk::RenderNode>,
+}
+
+fn build_cache(key: BgKey) -> BgCache {
+    let g = key.geom;
+    let surface_w = key.surface_w;
+    let path = pill_path(&g, surface_w);
+    let (bx, by, bw, bh) = g.bounds(surface_w);
+    let bounds = graphene::Rect::new(bx, by, bw, bh);
+    let snapshot = gtk::Snapshot::new();
+    // Glass: the closed notch stays solid black (it stands in for a
+    // camera cut-out); open, it turns to smoked, blurred glass.
+    let glass = key.glass.map(|a| (a, g.expanded_alpha.clamp(0.0, 1.0)));
+    if let Some((a, open)) = glass {
+        snapshot.push_opacity((1.0 - open * (1.0 - a)) as f64);
+    }
+    let black = match glass {
+        Some((_, open)) => {
+            let v = 0.085 * open;
+            gdk::RGBA::new(v, v, v + 0.01 * open, 1.0)
+        }
+        None => gdk::RGBA::new(0.0, 0.0, 0.0, 1.0),
+    };
+    match key.fill {
+        Fill::Black => snapshot.append_color(&black, &bounds),
+        Fill::AccentSoft(c) => {
+            snapshot.append_color(&black, &bounds);
+            let glow = gdk::RGBA::new(c.red(), c.green(), c.blue(), 0.42);
+            let clear = gdk::RGBA::new(c.red(), c.green(), c.blue(), 0.0);
+            snapshot.append_radial_gradient(
+                &bounds,
+                &graphene::Point::new(surface_w / 2.0, by + bh),
+                (bw * 0.55).max(1.0),
+                (bh * 1.1).max(1.0),
+                0.0,
+                1.0,
+                &[gsk::ColorStop::new(0.0, glow), gsk::ColorStop::new(1.0, clear)],
+            );
+        }
+        Fill::Tinted(c) => {
+            let top = dim_to(c, 0.34);
+            let bottom = gdk::RGBA::new(top.red() * 0.38, top.green() * 0.38, top.blue() * 0.38, 1.0);
+            snapshot.append_linear_gradient(
+                &bounds,
+                &graphene::Point::new(bx, by),
+                &graphene::Point::new(bx + bw * 0.8, by + bh),
+                &[gsk::ColorStop::new(0.0, top), gsk::ColorStop::new(1.0, bottom)],
+            );
+        }
+        Fill::AccentFull(c) => {
+            let dark = gdk::RGBA::new(c.red() * 0.35, c.green() * 0.35, c.blue() * 0.35, 1.0);
+            snapshot.append_linear_gradient(
+                &bounds,
+                &graphene::Point::new(bx, by),
+                &graphene::Point::new(bx + bw, by + bh),
+                &[gsk::ColorStop::new(0.0, c), gsk::ColorStop::new(1.0, dark)],
+            );
+        }
+    }
+    if let Some((_, open)) = glass {
+        snapshot.pop();
+        // A soft sheen from the top, as light catches glass.
+        if open > 0.01 {
+            let sheen = graphene::Rect::new(bx, by, bw, bh.min(90.0));
+            snapshot.append_linear_gradient(
+                &sheen,
+                &graphene::Point::new(bx, by),
+                &graphene::Point::new(bx, by + sheen.height()),
+                &[
+                    gsk::ColorStop::new(0.0, gdk::RGBA::new(1.0, 1.0, 1.0, 0.07 * open)),
+                    gsk::ColorStop::new(1.0, gdk::RGBA::new(1.0, 1.0, 1.0, 0.0)),
+                ],
+            );
+        }
+    }
+
+    let bg = snapshot.to_node().unwrap_or_else(|| gsk::ColorNode::new(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.0), &bounds).upcast());
+    let glass = key.glass.map(|a| (a, g.expanded_alpha.clamp(0.0, 1.0)));
+    let snapshot = gtk::Snapshot::new();
+    // Glass edge: a hairline that catches the light.
+    if let Some((_, open)) = glass
+        && open > 0.01
+    {
+        snapshot.push_stroke(&path, &gsk::Stroke::new(1.0));
+        snapshot.append_linear_gradient(
+            &bounds,
+            &graphene::Point::new(bx, by),
+            &graphene::Point::new(bx, by + bh),
+            &[
+                gsk::ColorStop::new(0.0, gdk::RGBA::new(1.0, 1.0, 1.0, 0.20 * open)),
+                gsk::ColorStop::new(1.0, gdk::RGBA::new(1.0, 1.0, 1.0, 0.08 * open)),
+            ],
+        );
+        snapshot.pop();
+    }
+
+    let edge = snapshot.to_node();
+    BgCache { key, path, bg, edge }
 }
 
 glib::wrapper! {
@@ -207,6 +322,13 @@ impl NotchShape {
 
     pub fn set_fill(&self, f: Fill) {
         if self.imp().fill.replace(f) != f {
+            self.queue_draw();
+        }
+    }
+
+    /// Glass look: `Some(opacity)` of the open fill; None for solid.
+    pub fn set_glass(&self, glass: Option<f32>) {
+        if self.imp().glass.replace(glass) != glass {
             self.queue_draw();
         }
     }
@@ -278,4 +400,14 @@ fn pill_path(g: &Geom, surface_w: f32) -> gsk::Path {
     }
     p.close();
     p.to_path()
+}
+
+/// The region to blur behind glass, in surface pixels (None: none).
+pub fn blur_pill(g: &Geom, surface_w: f32) -> Option<super::blur::Pill> {
+    (g.expanded_alpha > 0.01 && g.alpha > 0.01 && g.w >= 1.0).then(|| {
+        let max_r = (g.w / 2.0).min(g.h / 2.0);
+        let tr = if g.shoulder > 0.0 { 0.0 } else { g.top_r.clamp(0.0, max_r) };
+        let x0 = (surface_w - g.w) / 2.0;
+        (x0.round() as i32, 0, g.w.round() as i32, g.h.round() as i32, g.bottom_r.clamp(0.0, max_r).round() as i32, tr.round() as i32)
+    })
 }

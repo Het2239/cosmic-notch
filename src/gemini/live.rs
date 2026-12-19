@@ -37,6 +37,9 @@ pub struct Setup {
     pub half_duplex: bool,
     /// Functions the AI may call while talking.
     pub tools: Option<Tools>,
+    /// A voice sample: send this as a typed turn, play the answer, end.
+    /// The mic stays unused.
+    pub sample: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +147,8 @@ async fn session(
     // Drop the rest of an answer the user hushed.
     let mut hushed = false;
     let mut quiet_since: Option<Instant> = None;
+    // A sample's answer has all arrived; end once it has played.
+    let mut sample_done = false;
     let mut tick = tokio::time::interval(Duration::from_millis(100));
 
     loop {
@@ -161,7 +166,7 @@ async fn session(
             },
             chunk = mic_rx.recv() => {
                 let Some(chunk) = chunk else { return Ok(Leave::Quit) };
-                if ready {
+                if ready && setup.sample.is_none() {
                     let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
                     let msg = json!({"realtimeInput": {"audio": {
                         "data": B64.encode(&bytes),
@@ -185,6 +190,13 @@ async fn session(
                 for m in parse(&v) {
                     match m {
                         Msg::Ready => {
+                            if let Some(line) = &setup.sample {
+                                let msg = json!({"clientContent": {
+                                    "turns": [{"role": "user", "parts": [{"text": line}]}],
+                                    "turnComplete": true,
+                                }});
+                                ws.send(Message::text(msg.to_string())).await.map_err(|e| format!("connection lost: {e}"))?;
+                            }
                             ready = true;
                             *last_activity = Instant::now();
                             state = State::Listening;
@@ -212,6 +224,9 @@ async fn session(
                             let _ = events.send(Event::Interrupted).await;
                         }
                         Msg::TurnDone => {
+                            if setup.sample.is_some() {
+                                sample_done = true;
+                            }
                             hushed = false;
                             *last_activity = Instant::now();
                             let _ = events.send(Event::TurnDone).await;
@@ -241,6 +256,10 @@ async fn session(
                 let busy = speaker.busy();
                 if busy {
                     *last_activity = Instant::now();
+                }
+                if sample_done && !busy {
+                    let _ = ws.close(None).await;
+                    return Ok(Leave::Quit);
                 }
                 // Half duplex: mic shut while the AI talks, plus a short tail.
                 if setup.half_duplex {
@@ -411,6 +430,7 @@ mod tests {
                 system: "You control the user's computer with the functions given. Act, then confirm briefly.".into(),
                 half_duplex: true,
                 tools: Some(tools.clone()),
+                sample: None,
             };
             let mut req = URL.into_client_request().unwrap();
             req.headers_mut().insert("x-goog-api-key", key.parse().unwrap());
@@ -459,6 +479,61 @@ mod tests {
         });
     }
 
+    /// A voice sample: a typed line comes back as audio, then the turn
+    /// ends (opt-in: needs the key and network; plays nothing).
+    #[test]
+    #[ignore]
+    fn live_voice_sample() {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let key = crate::secrets::get_api_key().await.unwrap().expect("no API key");
+            let accent = crate::gemini::voices::accent("british");
+            let setup = Setup {
+                model: crate::config::GeminiConfig::default().live_model,
+                voice: "Kore".into(),
+                language: accent.language.into(),
+                system: format!("You read short lines aloud, exactly as given. {}", accent.instruction),
+                half_duplex: true,
+                tools: None,
+                sample: Some(crate::gemini::voices::sample_line("Kore", accent)),
+            };
+            let mut req = URL.into_client_request().unwrap();
+            req.headers_mut().insert("x-goog-api-key", key.parse().unwrap());
+            let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+            ws.send(Message::text(setup_message(&setup, None).to_string())).await.unwrap();
+            let t0 = Instant::now();
+            let (mut samples, mut said, mut done) = (0usize, String::new(), false);
+            while let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(20), ws.next()).await {
+                let text = match msg {
+                    Message::Text(t) => t.to_string(),
+                    Message::Binary(b) => String::from_utf8_lossy(&b).into_owned(),
+                    Message::Close(f) => panic!("closed: {f:?}"),
+                    _ => continue,
+                };
+                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                for m in parse(&v) {
+                    match m {
+                        Msg::Ready => {
+                            let line = setup.sample.clone().unwrap();
+                            let msg = json!({"clientContent": {"turns": [{"role": "user", "parts": [{"text": line}]}], "turnComplete": true}});
+                            ws.send(Message::text(msg.to_string())).await.unwrap();
+                        }
+                        Msg::Audio(pcm) => samples += pcm.len(),
+                        Msg::Said(t) => said.push_str(&t),
+                        Msg::TurnDone => done = true,
+                        Msg::Error(e) => panic!("error: {e}"),
+                        _ => {}
+                    }
+                }
+                if done {
+                    break;
+                }
+            }
+            println!("audio {:.1}s, said {said:?}, in {:?}", samples as f64 / 24000.0, t0.elapsed());
+            assert!(done && samples > 24000, "no spoken sample");
+        });
+    }
+
     #[test]
     fn setup_carries_voice_and_resume() {
         let s = Setup {
@@ -468,6 +543,7 @@ mod tests {
             system: "sys".into(),
             half_duplex: true,
             tools: None,
+            sample: None,
         };
         let v = setup_message(&s, Some("h1"));
         assert_eq!(v["setup"]["model"], "models/gemini-4-live");

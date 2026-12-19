@@ -42,6 +42,10 @@ trait Player {
     fn previous(&self) -> zbus::Result<()>;
     fn seek(&self, offset: i64) -> zbus::Result<()>;
     fn set_position(&self, track_id: &ObjectPath<'_>, position: i64) -> zbus::Result<()>;
+    #[zbus(property)]
+    fn set_shuffle(&self, on: bool) -> zbus::Result<()>;
+    #[zbus(property)]
+    fn set_loop_status(&self, status: &str) -> zbus::Result<()>;
     #[zbus(signal)]
     fn seeked(&self, position: i64) -> zbus::Result<()>;
 }
@@ -351,6 +355,8 @@ impl Service {
                     }
                 }
             }
+            Command::SetShuffle(on) => e.player.set_shuffle(on).await,
+            Command::SetRepeat(r) => e.player.set_loop_status(r.as_mpris()).await,
             Command::CyclePlayer | Command::SetPreferred(_) | Command::SetLyrics(_) => Ok(()),
         };
         if let Err(err) = res {
@@ -389,6 +395,8 @@ fn parse_track(bus: &str, identity: &str, all: &std::collections::HashMap<String
         can_seek: get("CanSeek").and_then(bool_of).unwrap_or(false),
         can_play_pause: get("CanPause").and_then(bool_of).unwrap_or(true)
             || get("CanPlay").and_then(bool_of).unwrap_or(true),
+        shuffle: get("Shuffle").and_then(bool_of),
+        repeat: get("LoopStatus").and_then(str_of).and_then(|s| super::Repeat::parse(&s)),
     };
     if let Some(Variant::Dict(meta)) = get("Metadata").map(inner) {
         for (k, v) in meta.iter() {

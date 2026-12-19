@@ -1183,6 +1183,8 @@ mod tests {
             can_prev: true,
             can_seek: true,
             can_play_pause: true,
+            shuffle: None,
+            repeat: None,
         };
         t.update_media(&MediaState { players: vec![], active: Some(track) });
         assert_eq!(t.run("media_control", &json!({"action": "pause"})).unwrap().0, "Paused “Song”");

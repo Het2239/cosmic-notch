@@ -9,6 +9,7 @@ base64 = "0.22"
 cosmic-protocols = { version = "0.2", default-features = false, features = ["client"] }
 cpal = "0.18.2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+gdk-wayland = { version = "0.11", package = "gdk4-wayland", features = ["wayland_crate"] }
 gio = { version = "0.22", features = ["v2_80"] }
 gio-unix = "0.22"
 gtk = { version = "0.11", package = "gtk4", features = ["v4_14"] }

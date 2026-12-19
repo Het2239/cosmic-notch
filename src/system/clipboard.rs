@@ -99,6 +99,9 @@ async fn run(tx: async_channel::Sender<Content>, mut cmds: tokio::sync::mpsc::Un
             ready = fd.readable() => {
                 let mut ready = ready.map_err(|e| e.to_string())?;
                 match read.read() {
+                    // libwayland reports an empty read as success, so ask the
+                    // socket itself whether anything is left.
+                    Ok(_) if !crate::system::wl_pending(ready.get_inner()) => ready.clear_ready(),
                     Ok(_) => {}
                     Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => ready.clear_ready(),
                     Err(e) => return Err(e.to_string()),

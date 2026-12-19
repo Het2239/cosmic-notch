@@ -134,6 +134,15 @@ window.notch-surface {{ background: transparent; }}
 .notch-seek highlight {{ min-height: 4px; border-radius: 2px; background: {accent}; }}
 .notch-seek slider {{ min-width: 10px; min-height: 10px; margin: -4px; background: #fff; border-radius: 999px; box-shadow: none; border: none; opacity: 0; }}
 .notch-seek:hover slider {{ opacity: 1; }}
+.notch-cover.big {{ border-radius: 16px; }}
+.notch-toggle {{ color: rgba(255,255,255,0.45); }}
+.notch-toggle.on {{ color: #fff; }}
+.ly-line {{ font-size: 15px; font-weight: 800; color: rgba(255,255,255,0.32); transition: color 350ms ease; }}
+.ly-line.ly-near {{ color: rgba(255,255,255,0.5); }}
+.ly-line.ly-far {{ color: rgba(255,255,255,0.16); }}
+.ly-line.ly-current {{ color: #fff; }}
+.ly-line.ly-plain {{ font-size: 13px; font-weight: 600; color: rgba(255,255,255,0.7); }}
+.ly-message {{ font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.35); }}
 .notch-lyrics {{ padding: 2px 8px; }}
 .notch-lyric {{ font-size: 17px; font-weight: 700; color: #fff; }}
 .notch-lyric-next {{ font-size: 13px; color: rgba(255,255,255,0.4); }}
@@ -363,6 +372,37 @@ image.shelf-thumb {{ border-radius: 6px; }}
 .app-name {{ font-size: 11px; color: rgba(255,255,255,0.8); }}
 .app-running {{ min-width: 4px; min-height: 4px; border-radius: 2px; background: {accent}; }}
 .rec-dot {{ min-width: 9px; min-height: 9px; border-radius: 5px; background: #ff4d4d; animation: rec-pulse 1.1s ease-in-out infinite alternate; }}
+.cc-mirror {{ border-radius: 16px; background: rgba(255,255,255,0.06); }}
+.cc-shutter {{
+  min-width: 46px; min-height: 46px; padding: 0; border-radius: 999px;
+  background: transparent; border: 3px solid rgba(255,255,255,0.9); box-shadow: none;
+}}
+.cc-shutter > box {{ min-width: 34px; min-height: 34px; margin: 3px; border-radius: 999px; background: #fff; }}
+.cc-shutter:hover > box {{ background: rgba(255,255,255,0.85); }}
+.cc-shutter:active > box {{ min-width: 30px; min-height: 30px; margin: 5px; }}
+.cc-shutter:disabled {{ border-color: rgba(255,255,255,0.3); }}
+.cc-shutter:disabled > box {{ background: rgba(255,255,255,0.3); }}
+.flash .cc-mirror {{ background: #fff; }}
+.voice-section {{ font-size: 12px; font-weight: 600; color: rgba(255,255,255,0.55); min-width: 52px; }}
+.voice-segments {{ background: rgba(255,255,255,0.07); border-radius: 9px; padding: 2px; }}
+.voice-segments button {{
+  background: transparent; border: none; box-shadow: none; min-height: 0;
+  padding: 3px 12px; border-radius: 7px; font-size: 12.5px; color: rgba(255,255,255,0.7);
+}}
+.voice-segments.small button {{ padding: 2px 9px; font-size: 11.5px; }}
+.voice-segments button:hover {{ color: #fff; background: rgba(255,255,255,0.06); }}
+.voice-segments button:checked {{ color: #fff; background: rgba(255,255,255,0.20); box-shadow: 0 1px 2px rgba(0,0,0,0.25); }}
+.voice-chip {{
+  background: rgba(255,255,255,0.07); border: 1px solid transparent; box-shadow: none;
+  border-radius: 11px; padding: 6px 8px; min-height: 0;
+}}
+.voice-chip:hover {{ background: rgba(255,255,255,0.12); }}
+.voice-chip:checked {{ background: alpha({accent}, 0.28); border-color: alpha({accent}, 0.9); }}
+.voice-name {{ font-size: 13px; font-weight: 600; color: #fff; }}
+.voice-style {{ font-size: 11px; color: rgba(255,255,255,0.55); }}
+.privacy-dot {{ min-width: 8px; min-height: 8px; border-radius: 4px; }}
+.privacy-dot.camera {{ background: #ff3b30; box-shadow: 0 0 6px alpha(#ff3b30, 0.75); }}
+.privacy-dot.mic {{ background: #ff9f0a; box-shadow: 0 0 6px alpha(#ff9f0a, 0.6); }}
 @keyframes rec-pulse {{ from {{ opacity: 1; }} to {{ opacity: 0.3; }} }}
 /* System monitor */
 .mon-name {{ font-size: 12px; font-weight: 700; color: rgba(255,255,255,0.55); }}

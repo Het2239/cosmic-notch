@@ -2,6 +2,7 @@
 
 pub mod live;
 pub mod text;
+pub mod voices;
 
 use std::path::PathBuf;
 
@@ -54,13 +55,14 @@ pub fn system_prompt(ctx: &Context) -> String {
 
 /// System prompt for voice: the same context, spoken style, and the end of
 /// the typed chat so a conversation can move from typing to talking.
-pub fn voice_prompt(ctx: &Context, history: &[Turn]) -> String {
+pub fn voice_prompt(ctx: &Context, history: &[Turn], accent: &voices::Accent) -> String {
     let mut s = system_prompt(ctx);
     s.push_str(
         "\n\nYou're talking out loud now. Answer in short, natural spoken sentences. \
          No Markdown, no lists, no code blocks, no URLs read out. If something needs \
-         a long answer, give the gist and offer to say more.",
+         a long answer, give the gist and offer to say more. ",
     );
+    s.push_str(accent.instruction);
     let recent: Vec<&Turn> = history.iter().rev().take(6).collect();
     if !recent.is_empty() {
         s.push_str("\n\nThe conversation so far (typed or spoken), oldest first:");
