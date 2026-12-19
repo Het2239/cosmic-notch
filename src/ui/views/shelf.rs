@@ -9,7 +9,9 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::localsend::Item;
 use crate::system::clipboard::{Command, Content};
+use super::phone::PhonePanel;
 
 /// Clipboard items kept, not counting pinned ones.
 const MAX_CLIPS: usize = 50;
@@ -28,7 +30,9 @@ struct Clip {
 pub struct ShelfView {
     pub root: gtk::Box,
     clip_cmd: UnboundedSender<Command>,
-    on_resize: Box<dyn Fn()>,
+    /// Nearby devices and transfers.
+    pub phone: Rc<PhonePanel>,
+    on_resize: Rc<dyn Fn()>,
     /// An item was copied back onto the clipboard.
     on_copied: Box<dyn Fn()>,
     military: Cell<bool>,
@@ -49,7 +53,12 @@ pub struct ShelfView {
 
 impl ShelfView {
     pub fn new(clip_cmd: UnboundedSender<Command>, on_resize: impl Fn() + 'static, on_copied: impl Fn() + 'static) -> Rc<Self> {
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        let on_resize: Rc<dyn Fn()> = Rc::new(on_resize);
+        let phone = PhonePanel::new(on_resize.clone());
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        root.append(&phone.card);
+        let columns = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        root.append(&columns);
 
         // ---- left: the shelf ----
         let left = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -77,6 +86,7 @@ impl ShelfView {
         file_box.append(&drop_hint);
         file_box.append(&file_list);
         left.append(&scrolled(&file_box));
+        left.append(&phone.root);
 
         // ---- right: the clipboard ----
         let right = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -98,13 +108,14 @@ impl ShelfView {
         let clip_list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         right.append(&scrolled(&clip_list));
 
-        root.append(&left);
-        root.append(&right);
+        columns.append(&left);
+        columns.append(&right);
 
         let v = Rc::new(Self {
             root,
             clip_cmd,
-            on_resize: Box::new(on_resize),
+            phone,
+            on_resize,
             on_copied: Box::new(on_copied),
             military: Cell::new(true),
             files: RefCell::new(crate::shelf::load()),
@@ -159,7 +170,7 @@ impl ShelfView {
 
     /// A file is being dragged out: the notch must stay open.
     pub fn is_dragging(&self) -> bool {
-        self.dragging.get()
+        self.dragging.get() || self.phone.is_dragging()
     }
 
     pub fn focus_search(&self) {
@@ -248,6 +259,11 @@ impl ShelfView {
             .collect()
     }
 
+    /// Puts text on the clipboard (it then shows up in the history).
+    pub fn copy_text(&self, text: &str) {
+        let _ = self.clip_cmd.send(Command::Set(Content::Text(text.to_owned())));
+    }
+
     fn weak(&self) -> std::rc::Weak<ShelfView> {
         self.me.borrow().clone()
     }
@@ -307,9 +323,11 @@ impl ShelfView {
 
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         actions.add_css_class("shelf-actions");
+        let send = small_button("phone-symbolic", "Send to phone");
         let show = small_button("folder-open-symbolic", "Show in folder");
         let copy = small_button("edit-copy-symbolic", "Copy path");
         let remove = small_button("window-close-symbolic", "Remove from shelf");
+        actions.append(&send);
         actions.append(&show);
         actions.append(&copy);
         actions.append(&remove);
@@ -357,6 +375,12 @@ impl ShelfView {
         });
         row.add_controller(drag);
 
+        let (weak, p2) = (self.weak(), p.clone());
+        send.connect_clicked(move |b| {
+            if let Some(v) = weak.upgrade() {
+                v.phone.send(vec![Item::File(p2.clone())], b);
+            }
+        });
         let f = file.clone();
         show.connect_clicked(move |_| {
             gtk::FileLauncher::new(Some(&f)).open_containing_folder(gtk::Window::NONE, gio::Cancellable::NONE, |r| {
@@ -452,6 +476,17 @@ impl ShelfView {
             when.add_css_class("gc-time-end");
             when.set_valign(gtk::Align::Center);
             row.append(&when);
+            if let Content::Text(t) = &c.content {
+                let send = small_button("phone-symbolic", "Send to phone");
+                send.add_css_class("clip-send");
+                let (weak, t) = (self.weak(), t.clone());
+                send.connect_clicked(move |b| {
+                    if let Some(v) = weak.upgrade() {
+                        v.phone.send(vec![Item::Text(t.clone())], b);
+                    }
+                });
+                row.append(&send);
+            }
             let pin = small_button(if c.pinned { "starred-symbolic" } else { "non-starred-symbolic" }, if c.pinned { "Unpin" } else { "Pin: keep it" });
             pin.add_css_class("clip-pin");
             row.append(&pin);

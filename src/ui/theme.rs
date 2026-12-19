@@ -333,6 +333,18 @@ image.shelf-thumb {{ border-radius: 6px; }}
 .clip-row .clip-pin {{ opacity: 0; }}
 .clip-row:hover .clip-pin, .clip-row.pinned .clip-pin {{ opacity: 1; }}
 .clip-row.pinned .clip-pin {{ color: #ffd36b; }}
+.clip-row .clip-send {{ opacity: 0; }}
+.clip-row:hover .clip-send {{ opacity: 1; }}
+/* Phone transfer */
+.phone-chip {{ background: rgba(255,255,255,0.08); border: 1px solid transparent; box-shadow: none; border-radius: 999px; padding: 4px 12px; min-height: 0; color: #fff; }}
+.phone-chip:hover {{ background: rgba(255,255,255,0.14); }}
+.phone-chip.hover {{ background: alpha({accent}, 0.25); border-color: {accent}; }}
+.phone-card {{ background: alpha({accent}, 0.14); border-radius: 16px; padding: 10px 14px; }}
+.phone-decline {{ background: rgba(255,255,255,0.10); color: #fff; border: none; box-shadow: none; border-radius: 999px; min-height: 0; padding: 5px 16px; font-weight: 700; }}
+.phone-decline:hover {{ background: rgba(255,255,255,0.18); }}
+.phone-trust label {{ font-size: 12px; color: rgba(255,255,255,0.7); }}
+.phone-bar trough {{ min-height: 4px; border-radius: 2px; background: rgba(255,255,255,0.12); border: none; }}
+.phone-bar progress {{ min-height: 4px; border-radius: 2px; background: {accent}; border: none; }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{ background: rgba(255,255,255,0.2); min-width: 4px; border-radius: 4px; }}
 "#

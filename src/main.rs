@@ -7,6 +7,7 @@ mod dbus;
 mod focus;
 mod gemini;
 mod google;
+mod localsend;
 mod lyrics;
 mod media;
 mod notify;

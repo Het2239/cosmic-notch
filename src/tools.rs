@@ -49,6 +49,8 @@ struct Snapshot {
     log_folder: std::path::PathBuf,
     /// Recent copied text, newest first.
     clipboard: Vec<String>,
+    /// LocalSend devices nearby: (fingerprint, name).
+    phone_devices: Vec<(String, String)>,
 }
 
 struct Inner {
@@ -62,6 +64,7 @@ struct Inner {
     schedule: OnceLock<crate::schedule::Store>,
     focus: OnceLock<async_channel::Sender<crate::focus::Command>>,
     clipboard: OnceLock<UnboundedSender<crate::system::clipboard::Command>>,
+    phone: OnceLock<UnboundedSender<crate::localsend::Command>>,
 }
 
 /// Cheap to clone; safe to use from any thread.
@@ -87,7 +90,7 @@ impl Tools {
         media: UnboundedSender<media::Command>,
         ws: UnboundedSender<workspaces::Command>,
     ) -> Self {
-        Tools(Arc::new(Inner { snap: Mutex::default(), sys, media, ws, google: OnceLock::new(), schedule: OnceLock::new(), focus: OnceLock::new(), clipboard: OnceLock::new() }))
+        Tools(Arc::new(Inner { snap: Mutex::default(), sys, media, ws, google: OnceLock::new(), schedule: OnceLock::new(), focus: OnceLock::new(), clipboard: OnceLock::new(), phone: OnceLock::new() }))
     }
 
     /// Turns on the focus timer and quick log functions.
@@ -103,6 +106,17 @@ impl Tools {
     /// Turns on the clipboard functions.
     pub fn set_clipboard(&self, cmd: UnboundedSender<crate::system::clipboard::Command>) {
         let _ = self.0.clipboard.set(cmd);
+    }
+
+    /// Turns on sending to phones.
+    pub fn set_phone(&self, cmd: Option<UnboundedSender<crate::localsend::Command>>) {
+        if let Some(c) = cmd {
+            let _ = self.0.phone.set(c);
+        }
+    }
+
+    pub fn update_phone_devices(&self, list: Vec<(String, String)>) {
+        self.snap().phone_devices = list;
     }
 
     pub fn update_clipboard(&self, recent: Vec<String>) {
@@ -245,6 +259,44 @@ impl Tools {
                     let _ = tx.try_send(crate::focus::Command::LogChanged);
                 }
                 Ok((format!("Logged at {time}: “{text}”"), None))
+            }
+            "phone_send" => {
+                let tx = self.0.phone.get().ok_or("phone transfer is off ([phone] enabled = false)")?;
+                let devices = self.snap().phone_devices.clone();
+                let want = s("device").to_lowercase();
+                let dev = if want.is_empty() {
+                    match devices.len() {
+                        0 => return Err("no devices nearby: LocalSend must be open on the phone, on the same network".into()),
+                        1 => devices[0].clone(),
+                        _ => return Err(format!("several devices nearby, say which: {}", devices.iter().map(|d| d.1.as_str()).collect::<Vec<_>>().join(", "))),
+                    }
+                } else {
+                    devices.iter().find(|d| d.1.to_lowercase().contains(&want)).cloned().ok_or_else(|| {
+                        format!("no device called {want}; nearby: {}", devices.iter().map(|d| d.1.as_str()).collect::<Vec<_>>().join(", "))
+                    })?
+                };
+                let mut items = Vec::new();
+                let text = s("text");
+                if !text.is_empty() {
+                    items.push(crate::localsend::Item::Text(text));
+                }
+                let path = s("path");
+                if !path.is_empty() {
+                    let p = path.strip_prefix("~/").map(|r| gtk::glib::home_dir().join(r)).unwrap_or_else(|| std::path::PathBuf::from(&path));
+                    if !p.exists() {
+                        return Err(format!("{} doesn't exist", p.display()));
+                    }
+                    items.push(crate::localsend::Item::File(p));
+                }
+                if items.is_empty() {
+                    return Err("give text or a path".into());
+                }
+                tx.send(crate::localsend::Command::Send { to: dev.0, items }).map_err(|_| "phone transfer isn't running")?;
+                Ok((format!("Sending to {} (it may need accepting on the phone)", dev.1), None))
+            }
+            "phone_devices" => {
+                let names: Vec<String> = self.snap().phone_devices.iter().map(|d| d.1.clone()).collect();
+                Ok(("Checked nearby devices".into(), Some(json!({"devices": names}))))
             }
             "clipboard_recent" => {
                 let list: Vec<Value> = self.snap().clipboard.iter().map(|t| json!(t.chars().take(2000).collect::<String>())).collect();
@@ -661,6 +713,15 @@ pub fn declarations() -> Value {
             "required": ["text"],
         }))),
         f("log_today", "Today's quick log notes.", None),
+        f("phone_send", "Send text (a link, a note) or a file to the user's phone or another device over LocalSend.", Some(json!({
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "path": {"type": "string", "description": "A file or folder on this computer."},
+                "device": {"type": "string", "description": "Device name; leave out if there's only one."},
+            },
+        }))),
+        f("phone_devices", "LocalSend devices (phones, computers) nearby that files can be sent to.", None),
         f("clipboard_recent", "What the user copied recently (text only, newest first). Use when they mention something they copied.", None),
         f("clipboard_copy", "Put text on the user's clipboard, ready to paste.", Some(json!({
             "type": "object",
@@ -760,6 +821,7 @@ fn describe(name: &str) -> &'static str {
         "focus" => "use the focus timer",
         "log_add" => "add the note",
         "clipboard_copy" => "copy that",
+        "phone_send" => "send that",
         "calendar_create" => "add the event",
         "gmail_unread" => "check your inbox",
         "gmail_read" => "read that email",

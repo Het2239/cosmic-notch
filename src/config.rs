@@ -21,6 +21,25 @@ pub struct Config {
     pub weather: WeatherConfig,
     pub focus: FocusConfig,
     pub log: LogConfig,
+    pub phone: PhoneConfig,
+}
+
+/// Phone transfer over LocalSend (plan.md 11.4). Changes apply on restart.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PhoneConfig {
+    pub enabled: bool,
+    /// The name phones see; empty = the computer's name.
+    pub alias: String,
+    /// Where received files go; empty = Downloads.
+    pub folder: String,
+    pub port: u16,
+}
+
+impl Default for PhoneConfig {
+    fn default() -> Self {
+        Self { enabled: true, alias: String::new(), folder: String::new(), port: 53317 }
+    }
 }
 
 /// The focus timer (plan.md 11.2).
@@ -354,6 +373,12 @@ auto_dnd = true           # Do Not Disturb on while focusing
 
 [log]
 folder = ""               # quick log notes; empty = ~/Documents/Notch log
+
+[phone]
+enabled = true            # send and receive with the LocalSend app (phones, other PCs)
+alias = ""                # the name others see; empty = this computer's name
+folder = ""               # received files; empty = ~/Downloads
+port = 53317
 
 # The Gemini API key and the Google sign-in are never stored here: they
 # live in the system keyring.

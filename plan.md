@@ -529,7 +529,7 @@ One **scheduler** (`schedule` module: timers that survive restarts, stored in `~
 - **Clipboard:** `src/system/clipboard.rs` binds `ext-data-control-v1` (COSMIC offers it with no setup) on its own Wayland connection. It reads each new selection as text (UTF-8 first) or PNG, caps text at 200k characters and images at 20 MB, and skips password-manager secrets. The primary selection is ignored. History is in memory only: 50 items plus pinned ones, at most 10 images, and a repeat moves to the top. Pinned items come first, with search. A click, or Enter in the search field, copies the item back, closes the notch and peeks "Copied". Clear keeps pinned items.
 - **Shortcut:** `cosmic-notch clipboard` opens the tab with the search focused (bind it to Super+V); it closes when focus leaves.
 - **AI tools:** `clipboard_recent` (text only, last 10) and `clipboard_copy`.
-- **Shelf:** dropping files anywhere on the notch, closed or open, opens the Shelf and adds them. Only paths are kept, in `shelf.json` (max 40); missing files are dropped on load. Each row shows a thumbnail or type icon, size and folder. A click opens the file, and dragging hands it out as a file list plus its path as text. Hover actions: show in folder, copy path, remove. The notch stays open while a file is dragged over it or out of it.
+- **Shelf:** dropping files anywhere on the notch, closed or open, opens the Shelf and adds them. Any drag reaching the notch opens the Shelf at once. While closed, the whole reserved strip at the top (760 px wide) takes drags, not just the pill; hover and click still count only over the pill. Only paths are kept, in `shelf.json` (max 40); missing files are dropped on load. Each row shows a thumbnail or type icon, size and folder. A click opens the file, and dragging hands it out as a file list plus its path as text. Hover actions: show in folder, copy path, remove. The notch stays open while a file is dragged over it or out of it.
 - **Left for later:** dropped text and links (files only for now), and the send-to-phone and Drive actions (phases 11 and 13).
 
 ### 11.4 Phone transfer (phase 11)
@@ -537,6 +537,18 @@ Send and receive files and text with the phone over the local network.
 - Assumed protocol: **LocalSend** (open, HTTPS on the LAN with multicast discovery; the phone runs the free LocalSend app). Our own implementation of the protocol in Rust, no extra daemon.
 - Received files go to `~/Downloads` with a peek (open / show in folder); incoming transfers ask first unless the phone is trusted.
 - Alternative (open question): **KDE Connect** via `kdeconnectd` over D-Bus, which also brings phone notifications, battery and "find my phone".
+
+**As built (phase 11):** our own LocalSend v2 implementation, in `src/localsend/`.
+- **Discovery:** multicast announces on 224.0.0.167:53317, at start, every 2 minutes and whenever the Shelf tab opens. Others' announces are answered with an HTTPS `register` call, with a multicast reply as the fallback.
+- **Server:** HTTPS on TCP 53317 with a self-signed certificate made by rcgen. The certificate and key are kept in the keyring, so the fingerprint stays the same between runs.
+- **Receiving:** `prepare-upload` asks in a card at the top of the Shelf tab. It also shows a peek with a sound when the notch is closed, and declines after 90 s. The card has an "Always accept from this device" option; trusted fingerprints are saved in `localsend.json`.
+  - Files stream into Downloads (`[phone] folder`). Names are sanitised, folders are kept, existing files aren't overwritten, and the SHA-256 is checked when one is given.
+  - Received items are added to the shelf.
+  - A text message (one `text/plain` file with a `preview`) is copied to the clipboard, and the reply is 204.
+- **Sending:** each device has a chip under the shelf; dropping files on a chip sends them. File and clipboard rows have a phone button; with several devices it asks which one. Folders are sent as their files. Progress and a Cancel button are shown. A PIN asked by the receiver isn't supported yet; the error says to turn it off.
+- **AI tools:** `phone_send` (text or path, optional device) and `phone_devices`.
+- **Config:** `[phone]` enabled, alias (default: the hostname), folder, port. Changes apply on restart.
+- **Tested:** a loopback test sends text, a 3 MB file and a nested folder over real HTTPS to our own server. A fake phone script checked multicast discovery and `register`. Not yet tried against a real phone.
 
 ### 11.5 Home, weather and finance (phase 12)
 - **Home tab:** the day at a glance and the default first tab: clock and date, next event, open tasks, unread count, weather, focus and water progress, now playing. Each card opens its tab.

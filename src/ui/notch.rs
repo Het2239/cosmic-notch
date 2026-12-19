@@ -164,8 +164,12 @@ pub struct Notch {
     drop_hover: Cell<bool>,
     /// Opened from a shortcut (`cosmic-notch clipboard`): closes when focus leaves.
     shortcut_open: Cell<bool>,
-    /// The pointer is over the notch.
-    motion: RefCell<Option<gtk::EventControllerMotion>>,
+    /// Phone transfer (LocalSend), if on.
+    phone_cmd: Option<tokio::sync::mpsc::UnboundedSender<crate::localsend::Command>>,
+    /// The pointer is over the pill (not just the wider drop strip).
+    hovering: Cell<bool>,
+    /// A drop just landed: the drag's leave mustn't close the notch.
+    dropped: Cell<bool>,
     /// Where the weather is for; changes refetch.
     weather_place: tokio::sync::mpsc::UnboundedSender<crate::weather::Place>,
     /// The AI's functions; kept up to date with what the notch sees.
@@ -369,6 +373,16 @@ impl Notch {
             )
         };
 
+        // Phone transfer: LocalSend devices on the network.
+        let (phone_rx, phone_cmd) = if cfg.phone.enabled {
+            let (rx, tx) = crate::localsend::start(phone_settings(&cfg.phone));
+            (Some(rx), Some(tx))
+        } else {
+            (None, None)
+        };
+        shelf.phone.set_cmd(phone_cmd.clone());
+        tools.set_phone(phone_cmd.clone());
+
         let idle = IdleView::new();
         let expanded = ExpandedView::new(&[
             ("home", "Home", home.root.clone().upcast()),
@@ -418,7 +432,9 @@ impl Notch {
             shelf,
             drop_hover: Cell::new(false),
             shortcut_open: Cell::new(false),
-            motion: RefCell::new(None),
+            hovering: Cell::new(false),
+            dropped: Cell::new(false),
+            phone_cmd,
             tools,
             css,
             tint_css,
@@ -464,6 +480,7 @@ impl Notch {
                     n.gemini.focus();
                 }
                 n.refresh_google_tab();
+                n.scan_phones();
             }
         });
         // Gemini stays open until Esc or a click elsewhere (focus moves away).
@@ -543,6 +560,15 @@ impl Notch {
                 n.tools.update_clipboard(n.shelf.recent_texts(10));
             }
         });
+        if let Some(rx) = phone_rx {
+            let weak = Rc::downgrade(&n);
+            glib::spawn_future_local(async move {
+                while let Ok(e) = rx.recv().await {
+                    let Some(n) = weak.upgrade() else { break };
+                    n.on_phone(e);
+                }
+            });
+        }
         let weak = Rc::downgrade(&n);
         glib::spawn_future_local(async move {
             while let Ok(u) = weather_rx.recv().await {
@@ -1188,7 +1214,15 @@ impl Notch {
             let x0 = (x.floor() as i32).clamp(0, SURFACE_W);
             let x1 = ((x + w).ceil() as i32).clamp(0, SURFACE_W);
             let y1 = ((y + h).ceil() as i32).clamp(1, SURFACE_H);
-            cairo::Region::create_rectangle(&cairo::RectangleInt::new(x0, 0, (x1 - x0).max(1), y1))
+            let region = cairo::Region::create_rectangle(&cairo::RectangleInt::new(x0, 0, (x1 - x0).max(1), y1));
+            // Closed (or while a drag is over it), the reserved strip beside
+            // the pill (empty desktop) takes input too, so files dragged to
+            // the top of the screen find the notch.
+            if (self.state.get() == State::Idle || self.drop_hover.get()) && self.reserve.is_visible() {
+                let strip = self.reserved_strip();
+                let _ = region.union_rectangle(&cairo::RectangleInt::new(0, 0, SURFACE_W, strip));
+            }
+            region
         };
         surface.set_input_region(Some(&region));
     }
@@ -1220,6 +1254,7 @@ impl Notch {
         self.update_glow();
         self.retarget();
         self.refresh_google_tab();
+        self.scan_phones();
     }
 
     fn collapse(self: &Rc<Self>) {
@@ -1246,45 +1281,65 @@ impl Notch {
     // ---- input ---------------------------------------------------------------
 
     fn connect_input(self: &Rc<Self>) {
+        // Hover counts over the pill only: the closed notch's input area
+        // is wider than the pill so that drags find it.
         let motion = gtk::EventControllerMotion::new();
         let weak = Rc::downgrade(self);
-        motion.connect_enter(move |_, _, _| {
+        motion.connect_enter(move |_, x, y| {
             if let Some(n) = weak.upgrade() {
-                n.on_enter();
+                n.pointer_at(x, y);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        motion.connect_motion(move |_, x, y| {
+            if let Some(n) = weak.upgrade() {
+                n.pointer_at(x, y);
             }
         });
         let weak = Rc::downgrade(self);
         motion.connect_leave(move |_| {
-            if let Some(n) = weak.upgrade() {
+            if let Some(n) = weak.upgrade()
+                && n.hovering.replace(false)
+            {
                 n.on_leave();
             }
         });
-        self.window.add_controller(motion.clone());
-        self.motion.replace(Some(motion));
+        self.window.add_controller(motion);
 
-        // Files dragged onto the notch open the Shelf and land there.
-        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        // Any drag reaching the notch opens the Shelf at once, ready for the drop.
+        let dnd = gtk::DropControllerMotion::new();
         let weak = Rc::downgrade(self);
-        drop.connect_enter(move |_, _, _| {
+        dnd.connect_enter(move |_, _, _| {
             if let Some(n) = weak.upgrade() {
+                n.dropped.set(false);
                 n.drop_hover.set(true);
                 n.expand();
                 n.expanded.show_tab("shelf");
                 n.shelf.set_drop_hover(true);
             }
-            gdk::DragAction::COPY
         });
         let weak = Rc::downgrade(self);
-        drop.connect_leave(move |_| {
+        dnd.connect_leave(move |_| {
             if let Some(n) = weak.upgrade() {
                 n.drop_hover.set(false);
                 n.shelf.set_drop_hover(false);
-                n.leave_unless_inside();
+                n.update_input_region();
+                // Dragged away without dropping: close as on a normal leave.
+                if !n.dropped.replace(false) && !n.hovering.get() {
+                    n.on_leave();
+                }
             }
         });
+        self.window.add_controller(dnd);
+
+        // Files dropped anywhere on the notch land on the shelf (a device
+        // chip in the Shelf tab takes its own drops first).
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        drop.connect_enter(|_, _, _| gdk::DragAction::COPY);
         let weak = Rc::downgrade(self);
         drop.connect_drop(move |_, value, _, _| {
             let Some(n) = weak.upgrade() else { return false };
+            n.dropped.set(true);
             n.drop_hover.set(false);
             n.shelf.set_drop_hover(false);
             let Ok(list) = value.get::<gdk::FileList>() else { return false };
@@ -1300,11 +1355,13 @@ impl Notch {
         // A click on the closed notch opens it at once, in either mode.
         let click = gtk::GestureClick::new();
         let weak = Rc::downgrade(self);
-        click.connect_released(move |_, _, _, _| {
+        click.connect_released(move |_, _, x, y| {
             if let Some(n) = weak.upgrade()
-                && n.state.get() == State::Idle {
-                    n.expand();
-                }
+                && n.state.get() == State::Idle
+                && n.over_pill(x, y)
+            {
+                n.expand();
+            }
         });
         self.shape.add_controller(click);
 
@@ -1341,11 +1398,37 @@ impl Notch {
         self.open_timer.replace(Some(id));
     }
 
-    /// After a drag ends: close if the pointer is no longer over the notch.
-    fn leave_unless_inside(self: &Rc<Self>) {
-        let inside = self.motion.borrow().as_ref().is_some_and(|m| m.contains_pointer());
-        if !inside {
-            self.on_leave();
+    /// Height of the reserved strip at the top of the surface.
+    fn reserved_strip(&self) -> i32 {
+        let cfg = self.cfg.borrow();
+        let idle_h = cfg.notch.idle_height() as i32;
+        match cfg.notch.style {
+            Style::Hanging => idle_h,
+            // The surface starts below the gap; the strip ends one gap below the pill.
+            Style::Floating => idle_h + cfg.notch.floating_gap,
+        }
+        .clamp(1, SURFACE_H)
+    }
+
+    /// The pointer is over the drawn pill (the open notch is all pill).
+    fn over_pill(&self, x: f64, y: f64) -> bool {
+        if self.state.get() == State::Expanded {
+            return true;
+        }
+        let (bx, by, bw, bh) = self.shape.geom().bounds(SURFACE_W as f32);
+        let (x, y) = (x as f32, y as f32);
+        x >= bx && x <= bx + bw && y >= by && y <= by + bh
+    }
+
+    /// Pointer moved: hover starts or ends at the pill's edge.
+    fn pointer_at(self: &Rc<Self>, x: f64, y: f64) {
+        let inside = self.over_pill(x, y);
+        if self.hovering.replace(inside) != inside {
+            if inside {
+                self.on_enter();
+            } else {
+                self.on_leave();
+            }
         }
     }
 
@@ -1651,6 +1734,79 @@ impl Notch {
         self.retarget();
     }
 
+    // ---- phone transfer ------------------------------------------------------
+
+    /// Looks for devices when the Shelf is opened.
+    fn scan_phones(&self) {
+        if self.expanded.current_tab().as_deref() == Some("shelf")
+            && let Some(tx) = &self.phone_cmd
+        {
+            let _ = tx.send(crate::localsend::Command::Scan);
+        }
+    }
+
+    fn on_phone(self: &Rc<Self>, e: crate::localsend::Event) {
+        use crate::localsend::Event;
+        let phone = &self.shelf.phone;
+        match e {
+            Event::Ready { alias } => phone.set_alias(&alias),
+            Event::Error(e) => phone.set_error(&e),
+            Event::Devices(list) => {
+                self.tools.update_phone_devices(list.iter().map(|d| (d.fingerprint.clone(), d.alias.clone())).collect());
+                phone.set_devices(list);
+            }
+            Event::Ask(r) => {
+                phone.ask(&r);
+                if self.state.get() == State::Expanded {
+                    self.expanded.show_tab("shelf");
+                } else {
+                    let what = match (&r.text, r.files.len()) {
+                        (Some(_), _) => "a message".to_string(),
+                        (None, 1) => r.files[0].0.clone(),
+                        (None, k) => format!("{k} files"),
+                    };
+                    let mut q = Queued::new(Peek::text(r.from.icon(), &format!("{} wants to send {what}", r.from.alias)), "shelf", 30);
+                    q.sound = true;
+                    q.keep = true;
+                    self.peek(q);
+                }
+            }
+            Event::AskGone(id) => {
+                phone.ask_gone(id);
+                self.peek_queue.borrow_mut().retain(|q| q.tab != "shelf" || !q.keep);
+            }
+            Event::Text { from, text } => {
+                self.shelf.copy_text(&text);
+                phone.done(&format!("Copied the message from {from}"), false);
+                self.peek(Queued::new(Peek::text("edit-copy-symbolic", &format!("Copied text from {from}")), "shelf", 4));
+            }
+            Event::Progress { peer, sending, done, total } => phone.progress(&peer, sending, done, total),
+            Event::Received { from, paths } => {
+                let n = paths.len();
+                self.shelf.add_files(paths);
+                let what = if n == 1 { "a file".to_string() } else { format!("{n} items") };
+                phone.done(&format!("Received {what} from {from}: it's on the shelf"), false);
+                let mut q = Queued::new(Peek::text("folder-download-symbolic", &format!("Received {what} from {from}")), "shelf", 5);
+                q.sound = true;
+                self.peek(q);
+            }
+            Event::Sent { to, files } => {
+                let what = if files == 1 { "1 item".to_string() } else { format!("{files} items") };
+                phone.done(&format!("Sent {what} to {to}"), false);
+                self.peek(Queued::new(Peek::text("object-select-symbolic", &format!("Sent to {to}")), "shelf", 3));
+            }
+            Event::Failed { peer, sending, why } => {
+                let text = match (sending, peer.is_empty()) {
+                    (true, true) => format!("Couldn't send: {why}"),
+                    (true, false) => format!("Couldn't send to {peer}: {why}"),
+                    (false, _) => format!("Receiving stopped: {why}"),
+                };
+                phone.done(&text, true);
+                self.peek(Queued::new(Peek::text("dialog-warning-symbolic", &text), "shelf", 5));
+            }
+        }
+    }
+
     /// Another app's notification: into the Home list, and a one-line peek.
     fn on_notification(self: &Rc<Self>, note: crate::notify::Notification) {
         let cfg = self.cfg.borrow().notifications.clone();
@@ -1794,6 +1950,17 @@ impl Notch {
         });
         Context { now, now_playing }
     }
+}
+
+fn phone_settings(c: &crate::config::PhoneConfig) -> crate::localsend::Settings {
+    let folder = if c.folder.trim().is_empty() {
+        glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(|| glib::home_dir().join("Downloads"))
+    } else {
+        let f = c.folder.trim();
+        f.strip_prefix("~/").map(|r| glib::home_dir().join(r)).unwrap_or_else(|| std::path::PathBuf::from(f))
+    };
+    let alias = if c.alias.trim().is_empty() { glib::host_name().to_string() } else { c.alias.trim().to_owned() };
+    crate::localsend::Settings { alias, port: c.port, folder }
 }
 
 fn focus_settings(c: &crate::config::FocusConfig) -> crate::focus::Settings {
