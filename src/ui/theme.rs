@@ -324,6 +324,15 @@ image.round {{ border-radius: 999px; }}
 .home-water trough {{ background: transparent; border: none; box-shadow: none; padding: 0; }}
 .notch-icon-button.home-plus {{ background: alpha(#5bb8ff, 0.25); color: #fff; }}
 .notch-icon-button.home-plus:hover {{ background: alpha(#5bb8ff, 0.45); }}
+/* Shelf */
+.shelf-drop {{ border-radius: 14px; border: 1.5px dashed rgba(255,255,255,0.14); padding: 4px; }}
+.shelf-drop.hover {{ border-color: {accent}; background: alpha({accent}, 0.10); }}
+.shelf-row .shelf-actions {{ opacity: 0; }}
+.shelf-row:hover .shelf-actions {{ opacity: 1; }}
+image.shelf-thumb {{ border-radius: 6px; }}
+.clip-row .clip-pin {{ opacity: 0; }}
+.clip-row:hover .clip-pin, .clip-row.pinned .clip-pin {{ opacity: 1; }}
+.clip-row.pinned .clip-pin {{ color: #ffd36b; }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{ background: rgba(255,255,255,0.2); min-width: 4px; border-radius: 4px; }}
 "#

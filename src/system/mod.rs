@@ -5,6 +5,7 @@
 //! connect) doesn't hold up the rest.
 
 pub mod bluetooth;
+pub mod clipboard;
 pub mod dnd;
 pub mod keyboard;
 pub mod network;

@@ -47,6 +47,8 @@ struct Snapshot {
     /// "Focus running, 12:30 left".
     focus: Option<String>,
     log_folder: std::path::PathBuf,
+    /// Recent copied text, newest first.
+    clipboard: Vec<String>,
 }
 
 struct Inner {
@@ -59,6 +61,7 @@ struct Inner {
     /// Reminders and water.
     schedule: OnceLock<crate::schedule::Store>,
     focus: OnceLock<async_channel::Sender<crate::focus::Command>>,
+    clipboard: OnceLock<UnboundedSender<crate::system::clipboard::Command>>,
 }
 
 /// Cheap to clone; safe to use from any thread.
@@ -84,7 +87,7 @@ impl Tools {
         media: UnboundedSender<media::Command>,
         ws: UnboundedSender<workspaces::Command>,
     ) -> Self {
-        Tools(Arc::new(Inner { snap: Mutex::default(), sys, media, ws, google: OnceLock::new(), schedule: OnceLock::new(), focus: OnceLock::new() }))
+        Tools(Arc::new(Inner { snap: Mutex::default(), sys, media, ws, google: OnceLock::new(), schedule: OnceLock::new(), focus: OnceLock::new(), clipboard: OnceLock::new() }))
     }
 
     /// Turns on the focus timer and quick log functions.
@@ -95,6 +98,15 @@ impl Tools {
 
     pub fn set_log_folder(&self, dir: std::path::PathBuf) {
         self.snap().log_folder = dir;
+    }
+
+    /// Turns on the clipboard functions.
+    pub fn set_clipboard(&self, cmd: UnboundedSender<crate::system::clipboard::Command>) {
+        let _ = self.0.clipboard.set(cmd);
+    }
+
+    pub fn update_clipboard(&self, recent: Vec<String>) {
+        self.snap().clipboard = recent;
     }
 
     pub fn update_focus(&self, status: Option<String>) {
@@ -233,6 +245,19 @@ impl Tools {
                     let _ = tx.try_send(crate::focus::Command::LogChanged);
                 }
                 Ok((format!("Logged at {time}: “{text}”"), None))
+            }
+            "clipboard_recent" => {
+                let list: Vec<Value> = self.snap().clipboard.iter().map(|t| json!(t.chars().take(2000).collect::<String>())).collect();
+                Ok(("Read the clipboard".into(), Some(json!({"newest_first": list}))))
+            }
+            "clipboard_copy" => {
+                let text = args["text"].as_str().unwrap_or("").to_owned();
+                if text.trim().is_empty() {
+                    return Err("nothing to copy".into());
+                }
+                let tx = self.0.clipboard.get().ok_or("the clipboard isn't available")?;
+                tx.send(crate::system::clipboard::Command::Set(crate::system::clipboard::Content::Text(text))).map_err(|_| "the clipboard isn't available")?;
+                Ok(("Copied to the clipboard".into(), None))
             }
             "log_today" => {
                 let dir = self.snap().log_folder.clone();
@@ -636,6 +661,12 @@ pub fn declarations() -> Value {
             "required": ["text"],
         }))),
         f("log_today", "Today's quick log notes.", None),
+        f("clipboard_recent", "What the user copied recently (text only, newest first). Use when they mention something they copied.", None),
+        f("clipboard_copy", "Put text on the user's clipboard, ready to paste.", Some(json!({
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        }))),
         f("weather", "Today's weather where the user is: now, high, low, chance of rain.", None),
         f("reminder_add", "Set a reminder: the notch shows it with a sound at that time. Give at or in_minutes.", Some(json!({
             "type": "object",
@@ -728,6 +759,7 @@ fn describe(name: &str) -> &'static str {
         "water_log" => "log the water",
         "focus" => "use the focus timer",
         "log_add" => "add the note",
+        "clipboard_copy" => "copy that",
         "calendar_create" => "add the event",
         "gmail_unread" => "check your inbox",
         "gmail_read" => "read that email",

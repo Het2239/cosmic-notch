@@ -4,7 +4,7 @@
 use gtk::prelude::*;
 
 pub const WIDTH: i32 = 600;
-/// Control (sliders plus a 3-column grid) and Home (two columns) are wider.
+/// Control (sliders plus a 3-column grid), Home and Shelf (two columns) are wider.
 pub const CONTROL_WIDTH: i32 = 700;
 
 pub struct ExpandedView {
@@ -77,7 +77,7 @@ impl ExpandedView {
 
     /// Width of the open notch for the current tab.
     pub fn width(&self) -> i32 {
-        if matches!(self.current_tab().as_deref(), Some("control" | "home")) { CONTROL_WIDTH } else { WIDTH }
+        if matches!(self.current_tab().as_deref(), Some("control" | "home" | "shelf")) { CONTROL_WIDTH } else { WIDTH }
     }
 
     pub fn current_tab(&self) -> Option<String> {

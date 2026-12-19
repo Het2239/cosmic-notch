@@ -22,6 +22,7 @@ use super::views::focus::{Action as FocusAction, FocusView};
 use super::views::home::{self as hviews, HomeView};
 use super::views::idle::{Peek, PeekImage};
 use super::views::media::MediaView;
+use super::views::shelf::ShelfView;
 use crate::config::{self, Config, NotchColor, OpenOn, Slot, Style};
 use crate::gemini::Context;
 use crate::tools::Tools;
@@ -157,6 +158,14 @@ pub struct Notch {
     focus_view: Rc<FocusView>,
     focus: RefCell<crate::focus::Focus>,
     focus_dnd: Cell<bool>,
+    /// The Shelf tab: dropped files and the clipboard history.
+    shelf: Rc<ShelfView>,
+    /// Files are being dragged over the notch.
+    drop_hover: Cell<bool>,
+    /// Opened from a shortcut (`cosmic-notch clipboard`): closes when focus leaves.
+    shortcut_open: Cell<bool>,
+    /// The pointer is over the notch.
+    motion: RefCell<Option<gtk::EventControllerMotion>>,
     /// Where the weather is for; changes refetch.
     weather_place: tokio::sync::mpsc::UnboundedSender<crate::weather::Place>,
     /// The AI's functions; kept up to date with what the notch sees.
@@ -340,6 +349,26 @@ impl Notch {
         let (focus_cmd_tx, focus_cmd_rx) = async_channel::unbounded();
         tools.set_focus(focus_cmd_tx, crate::quicklog::folder(&cfg.log.folder));
 
+        let (clip_rx, clip_cmd) = crate::system::clipboard::start();
+        tools.set_clipboard(clip_cmd.clone());
+        let shelf = {
+            let (m1, m2) = (me.clone(), me.clone());
+            ShelfView::new(
+                clip_cmd,
+                move || {
+                    if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
+                        n.retarget();
+                    }
+                },
+                move || {
+                    if let Some(n) = m2.get().and_then(|w| w.upgrade()) {
+                        n.collapse();
+                        n.peek(Queued::new(Peek::text("edit-copy-symbolic", "Copied"), "shelf", 2));
+                    }
+                },
+            )
+        };
+
         let idle = IdleView::new();
         let expanded = ExpandedView::new(&[
             ("home", "Home", home.root.clone().upcast()),
@@ -347,6 +376,7 @@ impl Notch {
             ("calendar", "Calendar", google.calendar.clone().upcast()),
             ("mail", "Mail", google.mail.clone().upcast()),
             ("focus", "Focus", focus_view.root.clone().upcast()),
+            ("shelf", "Shelf", shelf.root.clone().upcast()),
             ("control", "Control", control.root.clone().upcast()),
             ("gemini", AI_TAB_TITLE, gemini.root.clone().upcast()),
         ]);
@@ -385,6 +415,10 @@ impl Notch {
             focus_view,
             focus: RefCell::new(crate::focus::Focus::new(focus_settings(&cfg.focus))),
             focus_dnd: Cell::new(false),
+            shelf,
+            drop_hover: Cell::new(false),
+            shortcut_open: Cell::new(false),
+            motion: RefCell::new(None),
             tools,
             css,
             tint_css,
@@ -436,7 +470,7 @@ impl Notch {
         let weak = Rc::downgrade(&n);
         n.window.connect_is_active_notify(move |win| {
             if let Some(n) = weak.upgrade()
-                && !win.is_active() && n.state.get() == State::Expanded && n.on_gemini_tab() {
+                && !win.is_active() && n.state.get() == State::Expanded && (n.on_gemini_tab() || n.shortcut_open.get()) {
                     n.collapse();
                 }
         });
@@ -494,6 +528,19 @@ impl Notch {
             while let Ok(note) = notify_rx.recv().await {
                 let Some(n) = weak.upgrade() else { break };
                 n.on_notification(note);
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            // The debug sample (below) stands in for the real clipboard.
+            let sample = std::env::var_os("COSMIC_NOTCH_DEBUG_SHELF").is_some();
+            while let Ok(c) = clip_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                if sample {
+                    continue;
+                }
+                n.shelf.push_clip(c);
+                n.tools.update_clipboard(n.shelf.recent_texts(10));
             }
         });
         let weak = Rc::downgrade(&n);
@@ -594,6 +641,28 @@ impl Notch {
                 glib::timeout_add_local_once(Duration::from_millis(1000), move || {
                     if let Some(n) = weak.upgrade() {
                         n.google.show_sample();
+                    }
+                });
+            }
+            // COSMIC_NOTCH_DEBUG_SHELF=1 fills the clipboard history with made-up items.
+            if std::env::var_os("COSMIC_NOTCH_DEBUG_SHELF").is_some() {
+                let weak = Rc::downgrade(&n);
+                glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                    if let Some(n) = weak.upgrade() {
+                        use crate::system::clipboard::Content;
+                        for t in [
+                            "https://open-meteo.com/en/docs",
+                            "fn main() {\n    println!(\"hello, notch\");\n}",
+                            "Meeting notes: ship the shelf on Friday, then start on phone transfer with LocalSend. Ask about the cassette look.",
+                            "sudo apt install libgtk-4-dev",
+                        ] {
+                            n.shelf.push_clip(Content::Text(t.into()));
+                        }
+                        if let Ok(b) = std::fs::read("/usr/share/icons/hicolor/256x256/apps/brave-browser.png") {
+                            n.shelf.push_clip(Content::Png(b));
+                        }
+                        n.shelf.push_clip(Content::Text("Pinned: 221B Baker Street".into()));
+                        n.shelf.toggle_pin_first();
                     }
                 });
             }
@@ -745,6 +814,7 @@ impl Notch {
         self.idle.borrow_mut().refresh(t.military_time);
         self.google.set_military_time(t.military_time);
         self.home.set_military_time(t.military_time);
+        self.shelf.set_military_time(t.military_time);
         self.theme.replace(t);
         self.update_fill();
     }
@@ -1159,6 +1229,7 @@ impl Notch {
             return;
         }
         self.window.set_keyboard_mode(KeyboardMode::None);
+        self.shortcut_open.set(false);
         self.expanded.root.set_can_target(false);
         self.idle.borrow().root.set_can_target(true);
         cancel(&self.media_timer); // nothing ticks while closed
@@ -1188,7 +1259,43 @@ impl Notch {
                 n.on_leave();
             }
         });
-        self.window.add_controller(motion);
+        self.window.add_controller(motion.clone());
+        self.motion.replace(Some(motion));
+
+        // Files dragged onto the notch open the Shelf and land there.
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        let weak = Rc::downgrade(self);
+        drop.connect_enter(move |_, _, _| {
+            if let Some(n) = weak.upgrade() {
+                n.drop_hover.set(true);
+                n.expand();
+                n.expanded.show_tab("shelf");
+                n.shelf.set_drop_hover(true);
+            }
+            gdk::DragAction::COPY
+        });
+        let weak = Rc::downgrade(self);
+        drop.connect_leave(move |_| {
+            if let Some(n) = weak.upgrade() {
+                n.drop_hover.set(false);
+                n.shelf.set_drop_hover(false);
+                n.leave_unless_inside();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        drop.connect_drop(move |_, value, _, _| {
+            let Some(n) = weak.upgrade() else { return false };
+            n.drop_hover.set(false);
+            n.shelf.set_drop_hover(false);
+            let Ok(list) = value.get::<gdk::FileList>() else { return false };
+            let paths: Vec<_> = list.files().iter().filter_map(|f| f.path()).collect();
+            if paths.is_empty() {
+                return false;
+            }
+            n.shelf.add_files(paths);
+            true
+        });
+        self.window.add_controller(drop);
 
         // A click on the closed notch opens it at once, in either mode.
         let click = gtk::GestureClick::new();
@@ -1234,11 +1341,27 @@ impl Notch {
         self.open_timer.replace(Some(id));
     }
 
+    /// After a drag ends: close if the pointer is no longer over the notch.
+    fn leave_unless_inside(self: &Rc<Self>) {
+        let inside = self.motion.borrow().as_ref().is_some_and(|m| m.contains_pointer());
+        if !inside {
+            self.on_leave();
+        }
+    }
+
     fn on_leave(self: &Rc<Self>) {
         cancel(&self.open_timer);
         // The AI tab, and a Wi-Fi password being typed, don't close when
         // the pointer wanders off.
-        if self.state.get() != State::Expanded || self.on_gemini_tab() || self.control.is_typing() || self.home.is_typing() || self.focus_view.is_typing() {
+        if self.state.get() != State::Expanded
+            || self.on_gemini_tab()
+            || self.control.is_typing()
+            || self.home.is_typing()
+            || self.focus_view.is_typing()
+            || self.shelf.is_typing()
+            || self.shelf.is_dragging()
+            || self.drop_hover.get()
+        {
             return;
         }
         cancel(&self.close_timer);
@@ -1618,6 +1741,24 @@ impl Notch {
             }
         });
         self.gemini.focus();
+    }
+
+    /// `cosmic-notch clipboard`: the Shelf tab, ready to search the clipboard history.
+    pub fn open_clipboard(self: &Rc<Self>) {
+        self.expand();
+        self.expanded.show_tab("shelf");
+        self.shortcut_open.set(true);
+        self.window.set_keyboard_mode(KeyboardMode::Exclusive);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            if let Some(n) = weak.upgrade() {
+                if n.state.get() == State::Expanded {
+                    n.window.set_keyboard_mode(KeyboardMode::OnDemand);
+                }
+                n.shelf.focus_search();
+            }
+        });
+        self.shelf.focus_search();
     }
 
     /// `cosmic-notch toggle`: open on the current tab, or close.

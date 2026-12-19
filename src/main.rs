@@ -14,6 +14,7 @@ mod quicklog;
 mod runtime;
 mod schedule;
 mod secrets;
+mod shelf;
 mod system;
 mod tools;
 mod ui;
@@ -30,16 +31,17 @@ thread_local! {
     static NOTCH: RefCell<Option<Rc<ui::notch::Notch>>> = const { RefCell::new(None) };
 }
 
-const USAGE: &str = "usage: cosmic-notch [toggle | ai | voice | restore-panel | google-login | google-logout]
+const USAGE: &str = "usage: cosmic-notch [toggle | ai | voice | clipboard | restore-panel | google-login | google-logout]
   (no command)  start the notch
   toggle        open or close the notch
   ai            open the AI tab, ready to type (`gemini` works too)
   voice         start talking to the AI; run again to stop
+  clipboard     open the clipboard history, ready to search (try Super+V)
   restore-panel bring COSMIC's top panel back (also set hide_cosmic_panel = false)
   google-login [--client client_secret.json]
                 sign in to Google for the Calendar and Mail tabs (see plan.md 7.3)
   google-logout forget the Google sign-in
-Bind `ai` and `voice` to keyboard shortcuts in COSMIC Settings.";
+Bind `ai`, `voice` and `clipboard` to keyboard shortcuts in COSMIC Settings.";
 
 fn main() -> glib::ExitCode {
     // Works without a running notch: the way back if anything goes wrong.
@@ -107,6 +109,7 @@ fn main() -> glib::ExitCode {
             Some("toggle") => notch.toggle(),
             Some("ai" | "gemini") => notch.open_gemini(),
             Some("voice") => notch.voice(),
+            Some("clipboard") => notch.open_clipboard(),
             Some("-h" | "--help" | "help") => {
                 cmdline.print_literal(&format!("{USAGE}\n"));
             }

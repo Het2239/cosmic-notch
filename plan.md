@@ -525,6 +525,13 @@ One **scheduler** (`schedule` module: timers that survive restarts, stored in `~
 - **Clipboard history:** needs a Wayland data-control protocol (`ext-data-control-v1` or `zwlr_data_control_manager_v1`); first task is checking which one cosmic-comp offers and whether it must be switched on. Keeps the last 50 text and image items in memory, with pinning and search; click to copy again. Skips items password managers mark as secret (`x-kde-passwordManagerHint`), and has "Clear history".
 - **Shelf:** drop files (or text) onto the notch to park them; drag them out again into any app. Per item: open, show in folder, copy path, send to phone (11.4), upload to Drive (11.6), remove. Kept until removed (paths only, files aren't copied). First task: confirm drag-and-drop onto a layer-shell surface works on COSMIC (noted as a risk in the Aya study).
 
+**As built (phase 10):** a **Shelf** tab (between Focus and Control, 700 px wide) holds both.
+- **Clipboard:** `src/system/clipboard.rs` binds `ext-data-control-v1` (COSMIC offers it with no setup) on its own Wayland connection. It reads each new selection as text (UTF-8 first) or PNG, caps text at 200k characters and images at 20 MB, and skips password-manager secrets. The primary selection is ignored. History is in memory only: 50 items plus pinned ones, at most 10 images, and a repeat moves to the top. Pinned items come first, with search. A click, or Enter in the search field, copies the item back, closes the notch and peeks "Copied". Clear keeps pinned items.
+- **Shortcut:** `cosmic-notch clipboard` opens the tab with the search focused (bind it to Super+V); it closes when focus leaves.
+- **AI tools:** `clipboard_recent` (text only, last 10) and `clipboard_copy`.
+- **Shelf:** dropping files anywhere on the notch, closed or open, opens the Shelf and adds them. Only paths are kept, in `shelf.json` (max 40); missing files are dropped on load. Each row shows a thumbnail or type icon, size and folder. A click opens the file, and dragging hands it out as a file list plus its path as text. Hover actions: show in folder, copy path, remove. The notch stays open while a file is dragged over it or out of it.
+- **Left for later:** dropped text and links (files only for now), and the send-to-phone and Drive actions (phases 11 and 13).
+
 ### 11.4 Phone transfer (phase 11)
 Send and receive files and text with the phone over the local network.
 - Assumed protocol: **LocalSend** (open, HTTPS on the LAN with multicast discovery; the phone runs the free LocalSend app). Our own implementation of the protocol in Rust, no extra daemon.
