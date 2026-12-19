@@ -16,6 +16,64 @@ pub struct Config {
     pub gemini: GeminiConfig,
     pub desktop: DesktopConfig,
     pub google: GoogleConfig,
+    pub notifications: NotificationsConfig,
+    pub water: WaterConfig,
+    pub prayer: PrayerConfig,
+}
+
+/// Other apps' notifications as one-line peeks (plan.md 11.1).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    pub show: bool,
+    /// Show the message itself, not just who it's from.
+    pub show_text: bool,
+    pub peek_seconds: u32,
+    /// App or site names never shown ("Steam", "WhatsApp" …), any case.
+    pub ignore_apps: Vec<String>,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self { show: true, show_text: true, peek_seconds: 5, ignore_apps: Vec::new() }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WaterConfig {
+    /// Glasses a day.
+    pub goal: u32,
+    /// Remind this often (minutes) between `from_hour` and `to_hour`; 0 = never.
+    pub remind_every_min: u32,
+    pub from_hour: u32,
+    pub to_hour: u32,
+}
+
+impl Default for WaterConfig {
+    fn default() -> Self {
+        Self { goal: 8, remind_every_min: 0, from_hour: 9, to_hour: 21 }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PrayerConfig {
+    pub enabled: bool,
+    pub latitude: f64,
+    pub longitude: f64,
+    /// karachi | mwl | isna | egypt | makkah
+    pub method: String,
+    /// Asr by the Hanafi rule (later).
+    pub hanafi: bool,
+    /// Peek this many minutes before each prayer; 0 = never.
+    pub peek_min: u32,
+}
+
+impl Default for PrayerConfig {
+    fn default() -> Self {
+        Self { enabled: false, latitude: 0.0, longitude: 0.0, method: "karachi".into(), hanafi: false, peek_min: 10 }
+    }
 }
 
 /// Calendar and Gmail (plan.md 4.8, 4.9). Sign-in lives in the keyring.
@@ -235,6 +293,26 @@ calendar_poll_min = 5     # minutes between calendar checks
 gmail_poll_min = 2        # minutes between inbox checks
 meeting_peek_min = 5      # show the next meeting in the closed notch this long before; 0 = never
 mail_peeks = true         # show new mail in the closed notch
+
+[notifications]           # other apps' notifications (WhatsApp, Discord …) as one-line peeks
+show = true
+show_text = true          # false: only who it's from
+peek_seconds = 5
+ignore_apps = []          # e.g. ["Steam", "Telegram"]
+
+[water]
+goal = 8                  # glasses a day
+remind_every_min = 0      # 0 = no reminders; e.g. 60
+from_hour = 9             # reminders only between these hours
+to_hour = 21
+
+[prayer]
+enabled = false
+latitude = 0.0            # your location, e.g. 23.0225
+longitude = 0.0           # e.g. 72.5714
+method = "karachi"        # karachi | mwl | isna | egypt | makkah
+hanafi = false            # Hanafi Asr (later in the afternoon)
+peek_min = 10             # peek this many minutes before each prayer; 0 = never
 
 # The Gemini API key and the Google sign-in are never stored here: they
 # live in the system keyring.

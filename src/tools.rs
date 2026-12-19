@@ -52,6 +52,8 @@ struct Inner {
     ws: UnboundedSender<workspaces::Command>,
     /// The Google account, and where confirmations are asked.
     google: OnceLock<(Google, async_channel::Sender<Confirm>)>,
+    /// Reminders and water.
+    schedule: OnceLock<crate::schedule::Store>,
 }
 
 /// Cheap to clone; safe to use from any thread.
@@ -77,7 +79,12 @@ impl Tools {
         media: UnboundedSender<media::Command>,
         ws: UnboundedSender<workspaces::Command>,
     ) -> Self {
-        Tools(Arc::new(Inner { snap: Mutex::default(), sys, media, ws, google: OnceLock::new() }))
+        Tools(Arc::new(Inner { snap: Mutex::default(), sys, media, ws, google: OnceLock::new(), schedule: OnceLock::new() }))
+    }
+
+    /// Turns on reminders and water.
+    pub fn set_schedule(&self, store: crate::schedule::Store) {
+        let _ = self.0.schedule.set(store);
     }
 
     /// Turns on the calendar and mail functions.
@@ -155,6 +162,7 @@ impl Tools {
                 crate::ui::launch(&["xdg-open", &url]);
                 Ok((format!("Opened {}", short_url(&url)), None))
             }
+            "reminder_add" | "reminder_list" | "reminder_cancel" | "water_log" => self.run_schedule(name, args),
             "set_volume" => {
                 let mut did = Vec::new();
                 if let Some(p) = n("percent") {
@@ -235,6 +243,52 @@ impl Tools {
                 Ok(("Locked the screen".into(), None))
             }
             other => Err(format!("unknown function {other}")),
+        }
+    }
+
+    fn run_schedule(&self, name: &str, args: &Value) -> Result<(String, Option<Value>), String> {
+        let store = self.0.schedule.get().ok_or("reminders aren't available")?;
+        match name {
+            "reminder_add" => {
+                let text = args["text"].as_str().unwrap_or("").trim().to_owned();
+                if text.is_empty() {
+                    return Err("no reminder text".into());
+                }
+                let now = crate::schedule::now();
+                let due = if let Some(m) = args["in_minutes"].as_f64() {
+                    now + (m.max(0.0) * 60.0).round() as i64
+                } else {
+                    let at = args["at"].as_str().unwrap_or("");
+                    calendar::parse_local(at).ok_or("give at (YYYY-MM-DDTHH:MM) or in_minutes")?
+                };
+                if due < now - 60 {
+                    return Err("that time has already passed".into());
+                }
+                let repeat = args["repeat_minutes"].as_f64().map(|m| m.round().clamp(1.0, 7.0 * 24.0 * 60.0) as u32);
+                let r = store.add(&text, due, repeat);
+                let every = repeat.map_or(String::new(), |m| format!(", then every {m} min"));
+                Ok((format!("Reminder set for {}: “{}”{every}", when(r.due, false), r.text), Some(json!({"id": r.id}))))
+            }
+            "reminder_list" => {
+                let list: Vec<Value> = store
+                    .list()
+                    .iter()
+                    .map(|r| json!({"id": r.id, "text": r.text, "due": when(r.due, false), "repeat_minutes": r.repeat_min}))
+                    .collect();
+                Ok(("Checked your reminders".into(), Some(json!({"reminders": list}))))
+            }
+            "reminder_cancel" => {
+                let id = args["id"].as_f64().ok_or("no reminder id")? as u64;
+                let r = store.cancel(id).ok_or("there's no reminder with that id")?;
+                Ok((format!("Cancelled the reminder “{}”", r.text), None))
+            }
+            "water_log" => {
+                let n = args["glasses"].as_f64().unwrap_or(1.0).round().clamp(-20.0, 20.0) as i32;
+                let total = store.add_water(n);
+                let what = if n == 1 { "a glass of water".to_owned() } else { format!("{n} glasses of water") };
+                Ok((format!("Logged {what} ({total} today)"), Some(json!({"glasses_today": total}))))
+            }
+            other => Err(format!("unknown function {other:?}")),
         }
     }
 
@@ -492,6 +546,26 @@ pub fn declarations() -> Value {
             "required": ["url"],
         }))),
         f("lock_screen", "Lock the screen.", None),
+        f("reminder_add", "Set a reminder: the notch shows it with a sound at that time. Give at or in_minutes.", Some(json!({
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "What to remind about, e.g. \"Call mom\"."},
+                "at": {"type": "string", "description": "Local time, YYYY-MM-DDTHH:MM."},
+                "in_minutes": {"type": "number"},
+                "repeat_minutes": {"type": "integer", "description": "Repeat this often after it fires (optional)."},
+            },
+            "required": ["text"],
+        }))),
+        f("reminder_list", "The user's upcoming reminders (with ids).", None),
+        f("reminder_cancel", "Cancel a reminder by id (from reminder_list).", Some(json!({
+            "type": "object",
+            "properties": {"id": {"type": "integer"}},
+            "required": ["id"],
+        }))),
+        f("water_log", "Log glasses of water drunk today (negative to undo).", Some(json!({
+            "type": "object",
+            "properties": {"glasses": {"type": "integer", "description": "Default 1."}},
+        }))),
         f("calendar_list", "The user's Google Calendar events for a day or a few days, and their open Google Tasks.", Some(json!({
             "type": "object",
             "properties": {
@@ -557,6 +631,10 @@ fn describe(name: &str) -> &'static str {
         "set_auto_tiling" => "change auto-tiling",
         "lock_screen" => "lock the screen",
         "calendar_list" => "check your calendar",
+        "reminder_add" => "set the reminder",
+        "reminder_list" => "check your reminders",
+        "reminder_cancel" => "cancel the reminder",
+        "water_log" => "log the water",
         "calendar_create" => "add the event",
         "gmail_unread" => "check your inbox",
         "gmail_read" => "read that email",
@@ -615,6 +693,21 @@ mod tests {
         assert!(t.run("set_toggle", &json!({"setting": "bluetooth", "on": true})).is_err());
         assert!(t.run("open_url", &json!({"url": "file:///etc/passwd"})).is_err());
         assert!(t.run("nope", &json!({})).is_err());
+    }
+
+    #[test]
+    fn reminders_and_water() {
+        let (t, _, _) = tools();
+        assert!(t.run("reminder_add", &json!({"text": "x", "in_minutes": 5})).is_err()); // no store yet
+        t.set_schedule(crate::schedule::Store::in_memory());
+        let (note, data) = t.run("reminder_add", &json!({"text": "Stretch", "in_minutes": 20})).unwrap();
+        assert!(note.starts_with("Reminder set for ") && note.ends_with("“Stretch”"), "{note}");
+        let id = data.unwrap()["id"].as_u64().unwrap();
+        let (_, list) = t.run("reminder_list", &json!({})).unwrap();
+        assert_eq!(list.unwrap()["reminders"][0]["text"], "Stretch");
+        assert!(t.run("reminder_add", &json!({"text": "late", "at": "2020-01-01T10:00"})).is_err());
+        assert_eq!(t.run("reminder_cancel", &json!({"id": id})).unwrap().0, "Cancelled the reminder “Stretch”");
+        assert!(t.run("water_log", &json!({})).unwrap().0.starts_with("Logged a glass of water"));
     }
 
     #[test]

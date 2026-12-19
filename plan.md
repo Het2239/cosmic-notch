@@ -514,6 +514,8 @@ One **scheduler** (`schedule` module: timers that survive restarts, stored in `~
 - **Water:** goal per day (e.g. 8 glasses), a reminder every N minutes during set hours, a one-click "+1 glass" on the peek and the Home tab, daily history.
 - **Prayer times:** calculated locally from coordinates and a calculation method (standard published formulas, no network), shown in the Home tab, as an idle slot ("Asr 16:02") and as a peek N minutes before each prayer. Off by default.
 
+**As built (phase 8):** a new **Home** tab (first tab, wide like Control) with reminders (type "stretch in 20 min", "call mom at 6pm", "standup tomorrow 9:15"), the water count, prayer times (when `[prayer]` is on) and the last 30 notifications. Notifications from every app, browser sites included (WhatsApp Web shows as "WhatsApp" with the contact's photo), peek as one line unless Do Not Disturb is on; peeks queue behind each other, and reminders wait for the notch to close. AI tools: `reminder_add`, `reminder_list`, `reminder_cancel`, `water_log`. Not yet: clicking a notification to focus its app (needs the window list from 11.7) and the prayer idle slot.
+
 ### 11.2 Focus and quick log (phase 9)
 - **Focus (Pomodoro):** work/short break/long break lengths, cycles. While it runs the closed notch shows a thin progress ring and mm:ss on one side; Do Not Disturb turns on automatically (and back off after); a peek at each switch. Stats per day. AI tools `focus_start`, `focus_stop`.
 - **Quick log:** a one-line entry ("ate lunch", "idea: …") that lands with a timestamp in a Markdown file per day (`~/Documents/Notch log/2026-12-19.md`, folder configurable). Today's entries show under it. AI tool `log_add` ("log that I took my medicine").

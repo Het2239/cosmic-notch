@@ -14,6 +14,29 @@ use super::status::{StatusIcons, WorkspaceDots};
 use crate::config::Slot;
 use crate::system::{Update, workspaces};
 
+/// What a peek shows: a picture and one line of Pango markup.
+#[derive(Clone, Debug)]
+pub struct Peek {
+    pub image: PeekImage,
+    pub markup: String,
+    /// Visible characters, for the width.
+    pub chars: usize,
+}
+
+#[derive(Clone, Debug)]
+pub enum PeekImage {
+    Icon(String),
+    /// A contact photo or app picture (shown round).
+    Texture(gdk::Texture),
+}
+
+impl Peek {
+    /// An icon and plain text.
+    pub fn text(icon: &str, text: &str) -> Self {
+        Peek { image: PeekImage::Icon(icon.to_owned()), markup: glib::markup_escape_text(text).to_string(), chars: text.chars().count() }
+    }
+}
+
 /// Extra width for the cover and bars.
 const MEDIA_EXTRA: f32 = 72.0;
 
@@ -29,8 +52,8 @@ pub struct IdleView {
     peek: gtk::Box,
     peek_icon: gtk::Image,
     peek_label: gtk::Label,
-    /// The peek's text while one shows.
-    peeking: Option<String>,
+    /// Characters of the peek showing, if any.
+    peeking: Option<usize>,
 }
 
 impl IdleView {
@@ -51,10 +74,11 @@ impl IdleView {
         let peek_icon = gtk::Image::new();
         peek_icon.set_pixel_size(16);
         peek_icon.add_css_class("notch-peek-icon");
+        peek_icon.set_overflow(gtk::Overflow::Hidden); // round contact photos
         let peek_label = gtk::Label::new(None);
         peek_label.add_css_class("notch-peek");
         peek_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        peek_label.set_max_width_chars(48);
+        peek_label.set_max_width_chars(60);
         let peek = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         peek.set_valign(gtk::Align::Center);
         peek.append(&peek_icon);
@@ -109,13 +133,22 @@ impl IdleView {
         self.right.dots.set(group);
     }
 
-    /// Shows `(icon, text)` in place of everything else, or ends the peek.
-    pub fn set_peek(&mut self, peek: Option<(&str, &str)>) {
+    /// Shows a peek in place of everything else, or ends it.
+    pub fn set_peek(&mut self, peek: Option<&Peek>) {
         match peek {
-            Some((icon, text)) => {
-                self.peek_icon.set_icon_name(Some(icon));
-                self.peek_label.set_label(text);
-                self.peeking = Some(text.to_owned());
+            Some(p) => {
+                match &p.image {
+                    PeekImage::Icon(name) => {
+                        self.peek_icon.set_icon_name(Some(name));
+                        self.peek_icon.remove_css_class("round");
+                    }
+                    PeekImage::Texture(t) => {
+                        self.peek_icon.set_paintable(Some(t));
+                        self.peek_icon.add_css_class("round");
+                    }
+                }
+                self.peek_label.set_markup(&p.markup);
+                self.peeking = Some(p.chars);
             }
             None => self.peeking = None,
         }
@@ -164,8 +197,8 @@ impl IdleView {
 
     /// Width the closed notch needs for what it shows.
     pub fn width(&self) -> f32 {
-        if let Some(t) = &self.peeking {
-            return (t.chars().count().min(48) as f32 * 7.4 + 84.0).clamp(240.0, 460.0);
+        if let Some(chars) = self.peeking {
+            return (chars.min(60) as f32 * 7.2 + 90.0).clamp(240.0, 540.0);
         }
         let (left, right) = self.slots;
         let (lw, rw) = (self.slot_width(left), self.slot_width(right));

@@ -302,6 +302,16 @@ vslider {{ min-width: 64px; }}
 .gc-summarise {{ margin-right: 4px; }}
 .notch-icon-button.armed {{ background: rgba(255,90,90,0.45); color: #fff; }}
 .gc-confirm {{ background: rgba(255,255,255,0.07); border-radius: 16px; padding: 10px 14px; margin: 2px 0 2px 24px; }}
+image.round {{ border-radius: 999px; }}
+/* Home */
+.home-water block {{ min-height: 8px; margin: 0 1px; border-radius: 4px; border: none; box-shadow: none; background: rgba(255,255,255,0.12); }}
+.home-water block.filled {{ background: #5bb8ff; }}
+.home-water trough {{ background: transparent; border: none; box-shadow: none; padding: 0; }}
+.notch-icon-button.home-plus {{ background: alpha(#5bb8ff, 0.25); color: #fff; }}
+.notch-icon-button.home-plus:hover {{ background: alpha(#5bb8ff, 0.45); }}
+.home-prayer {{ border-radius: 10px; padding: 4px 0; }}
+.home-prayer.next {{ background: alpha({accent}, 0.18); }}
+.home-prayer.next .gc-time {{ color: {accent}; }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{ background: rgba(255,255,255,0.2); min-width: 4px; border-radius: 4px; }}
 "#

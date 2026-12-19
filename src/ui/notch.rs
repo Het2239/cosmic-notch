@@ -18,6 +18,8 @@ use super::views::idle::IdleView;
 use super::views::control::ControlView;
 use super::views::gemini::GeminiView;
 use super::views::google::{self as gviews, GoogleViews};
+use super::views::home::{self as hviews, HomeView};
+use super::views::idle::{Peek, PeekImage};
 use super::views::media::MediaView;
 use crate::config::{self, Config, NotchColor, OpenOn, Slot, Style};
 use crate::gemini::Context;
@@ -45,6 +47,30 @@ const FAST: f32 = 2.0;
 /// How long a peek stays in the closed notch.
 const MEETING_PEEK_S: u64 = 8;
 const MAIL_PEEK_S: u64 = 6;
+/// Reminders stay up this long (they also play a sound).
+const REMINDER_PEEK_S: u64 = 20;
+const PRAYER_PEEK_S: u64 = 10;
+const WATER_PEEK_S: u64 = 8;
+/// Peeks waiting their turn; older ones are dropped beyond this.
+const PEEK_QUEUE_MAX: usize = 6;
+const REMINDER_SOUND: &str = "/usr/share/sounds/freedesktop/stereo/complete.oga";
+
+/// A peek waiting to be shown.
+struct Queued {
+    peek: Peek,
+    tab: &'static str,
+    secs: u64,
+    sound: bool,
+    /// Wait for the notch to close rather than being dropped (reminders).
+    keep: bool,
+}
+
+impl Queued {
+    fn new(peek: Peek, tab: &'static str, secs: u64) -> Self {
+        Queued { peek, tab, secs, sound: false, keep: false }
+    }
+}
+
 /// Opening the Calendar or Mail tab checks again, at most this often.
 const TAB_REFRESH: Duration = Duration::from_secs(60);
 
@@ -121,6 +147,13 @@ pub struct Notch {
     /// Unread mail already seen (None until the first check).
     seen_mail: RefCell<Option<std::collections::HashSet<String>>>,
     last_google_refresh: Cell<Option<std::time::Instant>>,
+    /// The Home tab: reminders, water, prayer times, notifications.
+    home: Rc<HomeView>,
+    schedule: crate::schedule::Store,
+    peek_queue: RefCell<std::collections::VecDeque<Queued>>,
+    last_water_peek: Cell<i64>,
+    /// Prayers already announced ("2026-12-19 3").
+    prayer_peeked: RefCell<std::collections::HashSet<String>>,
     /// The AI's functions; kept up to date with what the notch sees.
     tools: Tools,
     css: gtk::CssProvider,
@@ -213,6 +246,10 @@ impl Notch {
         );
         let (confirm_tx, confirm_rx) = async_channel::unbounded();
         tools.set_google(google_account, confirm_tx);
+        // Reminders and water (Home tab and AI), and other apps' notifications.
+        let (schedule, schedule_rx) = crate::schedule::Store::load();
+        tools.set_schedule(schedule.clone());
+        let notify_rx = crate::notify::start();
 
         // The Gemini view needs the notch (for context and resizing), which
         // doesn't exist yet: it gets a handle that is filled in below.
@@ -276,8 +313,18 @@ impl Notch {
             )
         };
 
+        let home = {
+            let m1 = me.clone();
+            HomeView::new(schedule.clone(), move || {
+                if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
+                    n.retarget();
+                }
+            })
+        };
+
         let idle = IdleView::new();
         let expanded = ExpandedView::new(&[
+            ("home", "Home", home.root.clone().upcast()),
             ("music", "Music", media.root.clone().upcast()),
             ("calendar", "Calendar", google.calendar.clone().upcast()),
             ("mail", "Mail", google.mail.clone().upcast()),
@@ -311,6 +358,11 @@ impl Notch {
             peeked: RefCell::default(),
             seen_mail: RefCell::new(None),
             last_google_refresh: Cell::new(None),
+            home,
+            schedule,
+            peek_queue: RefCell::default(),
+            last_water_peek: Cell::new(0),
+            prayer_peeked: RefCell::default(),
             tools,
             css,
             tint_css,
@@ -408,6 +460,28 @@ impl Notch {
                 n.gemini.confirm(c);
             }
         });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while schedule_rx.recv().await.is_ok() {
+                let Some(n) = weak.upgrade() else { break };
+                n.home.refresh();
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(note) = notify_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.on_notification(note);
+            }
+        });
+        // Reminders, water and prayer times.
+        let weak = Rc::downgrade(&n);
+        glib::timeout_add_seconds_local(10, move || {
+            let Some(n) = weak.upgrade() else { return glib::ControlFlow::Break };
+            n.tick_schedule();
+            glib::ControlFlow::Continue
+        });
+        n.tick_schedule();
         // Meeting peeks and the agenda's "in 5 min" follow the clock.
         let weak = Rc::downgrade(&n);
         glib::timeout_add_seconds_local(30, move || {
@@ -471,7 +545,7 @@ impl Notch {
                 let text = text.to_string_lossy().into_owned();
                 glib::timeout_add_local_once(Duration::from_millis(1200), move || {
                     if let Some(n) = weak.upgrade() {
-                        n.peek("x-office-calendar-symbolic", &text, "calendar", 10);
+                        n.peek(Queued::new(Peek::text("x-office-calendar-symbolic", &text), "calendar", 10));
                     }
                 });
             }
@@ -512,6 +586,7 @@ impl Notch {
     fn apply_config(self: &Rc<Self>, new: Config) {
         let old = self.cfg.replace(new.clone());
         self.control.set_config(&new);
+        self.home.set_goal(new.water.goal);
         let c = &new.notch;
         let first = self.placed_style.get().is_none();
 
@@ -600,6 +675,7 @@ impl Notch {
         self.css.load_from_string(&theme::css(&t));
         self.idle.borrow_mut().refresh(t.military_time);
         self.google.set_military_time(t.military_time);
+        self.home.set_military_time(t.military_time);
         self.theme.replace(t);
         self.update_fill();
     }
@@ -987,6 +1063,8 @@ impl Notch {
             self.expanded.show_first_tab();
         }
         // Opening during a peek goes to what it was about.
+        // Waiting notifications are in the Home list now; reminders stay queued.
+        self.peek_queue.borrow_mut().retain(|q| q.keep);
         if let Some(tab) = self.peek_tab.take() {
             self.expanded.show_tab(tab);
             cancel(&self.peek_timer);
@@ -1018,6 +1096,10 @@ impl Notch {
         self.update_fill();
         self.update_glow();
         self.retarget();
+        // Reminders that came while it was open.
+        if self.peek_tab.get().is_none() {
+            self.next_peek();
+        }
     }
 
     // ---- input ---------------------------------------------------------------
@@ -1086,7 +1168,7 @@ impl Notch {
         cancel(&self.open_timer);
         // The AI tab, and a Wi-Fi password being typed, don't close when
         // the pointer wanders off.
-        if self.state.get() != State::Expanded || self.on_gemini_tab() || self.control.is_typing() {
+        if self.state.get() != State::Expanded || self.on_gemini_tab() || self.control.is_typing() || self.home.is_typing() {
             return;
         }
         cancel(&self.close_timer);
@@ -1155,7 +1237,7 @@ impl Notch {
         if let Some(e) = due {
             self.peeked.borrow_mut().insert(format!("{}@{}", e.id, e.start));
             let when = if e.start <= now { "now".to_owned() } else { gviews::relative(e.start - now) };
-            self.peek("x-office-calendar-symbolic", &format!("{} · {when}", e.title), "calendar", MEETING_PEEK_S);
+            self.peek(Queued::new(Peek::text("x-office-calendar-symbolic", &format!("{} · {when}", e.title)), "calendar", MEETING_PEEK_S));
         }
     }
 
@@ -1176,27 +1258,159 @@ impl Notch {
         } else {
             format!("{}: {}", m.from, m.subject)
         };
-        self.peek("mail-unread-symbolic", &text, "mail", MAIL_PEEK_S);
+        self.peek(Queued::new(Peek::text("mail-unread-symbolic", &text), "mail", MAIL_PEEK_S));
     }
 
-    /// Shows a short message in the closed notch; opening it goes to `tab`.
-    fn peek(self: &Rc<Self>, icon: &str, text: &str, tab: &'static str, secs: u64) {
-        if self.state.get() == State::Expanded {
+    /// Shows a short message in the closed notch (or queues it behind the
+    /// one showing); opening the notch during it goes to its tab.
+    fn peek(self: &Rc<Self>, item: Queued) {
+        if self.state.get() == State::Expanded && !item.keep {
             return; // the open notch shows it anyway
         }
-        self.idle.borrow_mut().set_peek(Some((icon, text)));
-        self.peek_tab.set(Some(tab));
-        self.retarget();
+        let mut q = self.peek_queue.borrow_mut();
+        q.push_back(item);
+        while q.len() > PEEK_QUEUE_MAX {
+            q.pop_front();
+        }
+        drop(q);
+        if self.peek_tab.get().is_none() && self.state.get() == State::Idle {
+            self.next_peek();
+        }
+    }
+
+    /// Shows the next waiting peek, or returns to the normal closed notch.
+    fn next_peek(self: &Rc<Self>) {
         cancel(&self.peek_timer);
+        let next = if self.state.get() == State::Idle { self.peek_queue.borrow_mut().pop_front() } else { None };
+        let Some(item) = next else {
+            if self.peek_tab.take().is_some() {
+                self.idle.borrow_mut().set_peek(None);
+                self.retarget();
+            }
+            return;
+        };
+        if item.sound && std::path::Path::new(REMINDER_SOUND).exists() {
+            crate::ui::launch(&["pw-play", REMINDER_SOUND]);
+        }
+        self.idle.borrow_mut().set_peek(Some(&item.peek));
+        self.peek_tab.set(Some(item.tab));
+        self.retarget();
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(Duration::from_secs(secs), move || {
+        let id = glib::timeout_add_local_once(Duration::from_secs(item.secs), move || {
             let Some(n) = weak.upgrade() else { return };
             n.peek_timer.replace(None);
-            n.peek_tab.set(None);
-            n.idle.borrow_mut().set_peek(None);
-            n.retarget();
+            n.next_peek();
         });
         self.peek_timer.replace(Some(id));
+    }
+
+    /// Another app's notification: into the Home list, and a one-line peek.
+    fn on_notification(self: &Rc<Self>, note: crate::notify::Notification) {
+        let cfg = self.cfg.borrow().notifications.clone();
+        let ignored = cfg.ignore_apps.iter().any(|a| {
+            let a = a.to_lowercase();
+            note.app.to_lowercase() == a || note.desktop_entry.as_deref().is_some_and(|d| d.to_lowercase().contains(&a))
+        });
+        if ignored || note.app == "cosmic-notch test" {
+            return;
+        }
+        let texture = hviews::texture(note.image.as_ref());
+        self.home.push_notification(&note, texture.as_ref());
+        if !cfg.show || crate::system::dnd::read() {
+            return;
+        }
+        let esc = |t: &str| glib::markup_escape_text(t).to_string();
+        let title = if note.summary.is_empty() { note.app.clone() } else { note.summary.clone() };
+        let body = if cfg.show_text { note.body.replace('\n', " ") } else { String::new() };
+        // "WhatsApp  Sam  are you coming?" (the app dim, the sender bold).
+        let mut markup = String::new();
+        let mut chars = 0;
+        if note.app != title {
+            markup.push_str(&format!("<span alpha=\"55%\">{}</span>  ", esc(&note.app)));
+            chars += note.app.chars().count() + 2;
+        }
+        markup.push_str(&format!("<b>{}</b>", esc(&title)));
+        chars += title.chars().count();
+        if !body.is_empty() {
+            markup.push_str(&format!("  <span alpha=\"80%\">{}</span>", esc(&body)));
+            chars += body.chars().count() + 2;
+        }
+        let image = match texture {
+            Some(t) => PeekImage::Texture(t),
+            None => PeekImage::Icon(hviews::icon_name(note.image.as_ref())),
+        };
+        self.peek(Queued::new(Peek { image, markup, chars }, "home", u64::from(cfg.peek_seconds.clamp(2, 30))));
+    }
+
+    /// Every 10 s: due reminders, water and prayer times.
+    fn tick_schedule(self: &Rc<Self>) {
+        let now = crate::schedule::now();
+        for r in self.schedule.take_due(now) {
+            let mut item = Queued::new(Peek::text("alarm-symbolic", &format!("Reminder · {}", r.text)), "home", REMINDER_PEEK_S);
+            item.sound = true;
+            item.keep = true;
+            self.peek(item);
+        }
+        let (water, prayer) = {
+            let c = self.cfg.borrow();
+            (c.water.clone(), c.prayer.clone())
+        };
+        // Water, every N minutes within the hours, until the goal is met.
+        if water.remind_every_min > 0 {
+            let hour = glib::DateTime::now_local().map_or(0, |d| d.hour()) as u32;
+            let due = now - self.last_water_peek.get() >= i64::from(water.remind_every_min) * 60;
+            let drunk = self.schedule.water();
+            if self.last_water_peek.get() == 0 {
+                self.last_water_peek.set(now); // first reminder one interval after start
+            } else if due && (water.from_hour..water.to_hour).contains(&hour) && drunk < water.goal {
+                self.last_water_peek.set(now);
+                let mut item = Queued::new(Peek::text("weather-showers-symbolic", &format!("Time for water · {drunk} of {} glasses", water.goal)), "home", WATER_PEEK_S);
+                item.keep = true;
+                self.peek(item);
+            }
+        }
+        self.tick_prayer(&prayer, now);
+        if self.state.get() == State::Expanded && self.expanded.current_tab().as_deref() == Some("home") {
+            self.home.refresh(); // "in 5 min" moves on
+        }
+    }
+
+    fn tick_prayer(self: &Rc<Self>, p: &crate::config::PrayerConfig, now: i64) {
+        let method = crate::prayer::Method::named(&p.method);
+        let (Some(method), true) = (method, p.enabled && (p.latitude != 0.0 || p.longitude != 0.0)) else {
+            self.home.set_prayer(None);
+            return;
+        };
+        let Ok(d) = glib::DateTime::now_local() else { return };
+        let tz = d.utc_offset().as_seconds() as f64 / 3600.0;
+        let times = crate::prayer::times(
+            (d.year(), d.month() as u32, d.day_of_month() as u32),
+            crate::prayer::Place { lat: p.latitude, lng: p.longitude, tz },
+            method,
+            p.hanafi,
+        );
+        let midnight = crate::google::calendar::midnight(0);
+        let at = |h: f64| midnight + (h * 3600.0).round() as i64;
+        // Next prayer today (sunrise isn't one).
+        let next = (0..6).filter(|&i| i != 1).find(|&i| times.0[i].is_some_and(|h| at(h) > now));
+        self.home.set_prayer(Some((&times, next)));
+        if p.peek_min == 0 {
+            return;
+        }
+        if let Some(i) = next
+            && let Some(h) = times.0[i]
+        {
+            let left = at(h) - now;
+            let key = format!("{} {i}", d.format("%F").map(|s| s.to_string()).unwrap_or_default());
+            if left <= i64::from(p.peek_min) * 60 && !self.prayer_peeked.borrow().contains(&key) {
+                self.prayer_peeked.borrow_mut().insert(key);
+                let mil = self.theme.borrow().military_time;
+                let text = format!("{} at {} · {}", crate::prayer::NAMES[i], crate::prayer::clock(h, mil), gviews::relative(left));
+                let mut item = Queued::new(Peek::text("weather-clear-night-symbolic", &text), "home", PRAYER_PEEK_S);
+                item.keep = true;
+                self.peek(item);
+            }
+        }
     }
 
     fn on_gemini_tab(&self) -> bool {

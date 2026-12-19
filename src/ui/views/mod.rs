@@ -3,6 +3,7 @@ pub mod control;
 pub mod expanded;
 pub mod gemini;
 pub mod google;
+pub mod home;
 pub mod gradient_label;
 pub mod idle;
 pub mod media;
