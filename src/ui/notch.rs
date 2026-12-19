@@ -32,7 +32,7 @@ use crate::media::{Command, MediaState, Status};
 
 /// The surface never resizes; the pill animates inside it (plan.md 4.1).
 const SURFACE_W: i32 = 760;
-const SURFACE_H: i32 = 440;
+const SURFACE_H: i32 = 560;
 
 const COLLAPSE_DELAY_MS: u64 = 400;
 const SHOULDER: f32 = 10.0;
@@ -164,6 +164,7 @@ pub struct Notch {
     drop_hover: Cell<bool>,
     /// Opened from a shortcut (`cosmic-notch clipboard`): closes when focus leaves.
     shortcut_open: Cell<bool>,
+    finance_cmd: tokio::sync::mpsc::UnboundedSender<crate::finance::Command>,
     /// Phone transfer (LocalSend), if on.
     phone_cmd: Option<tokio::sync::mpsc::UnboundedSender<crate::localsend::Command>>,
     /// The pointer is over the pill (not just the wider drop strip).
@@ -333,13 +334,35 @@ impl Notch {
             )
         };
 
+        // The watchlist (Home tab, `markets` slot, AI).
+        let (finance_rx, finance_cmd) = crate::finance::start(finance_settings(&cfg.finance));
         let home = {
-            let m1 = me.clone();
-            HomeView::new(schedule.clone(), move || {
-                if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
-                    n.retarget();
-                }
-            })
+            let (m1, m2, m3) = (me.clone(), me.clone(), me.clone());
+            HomeView::new(
+                schedule.clone(),
+                move || {
+                    if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
+                        n.retarget();
+                    }
+                },
+                move |tab| {
+                    if let Some(n) = m2.get().and_then(|w| w.upgrade()) {
+                        n.expanded.show_tab(tab);
+                    }
+                },
+                move |key| {
+                    let Some(n) = m3.get().and_then(|w| w.upgrade()) else { return };
+                    let tx = n.finance_cmd.clone();
+                    crate::runtime::handle().spawn(async move {
+                        match crate::finance::set_key(&key).await {
+                            Ok(()) => {
+                                let _ = tx.send(crate::finance::Command::KeyChanged);
+                            }
+                            Err(e) => eprintln!("[cosmic-notch] Finnhub key: {e}"),
+                        }
+                    });
+                },
+            )
         };
 
         let focus_view = {
@@ -435,6 +458,7 @@ impl Notch {
             hovering: Cell::new(false),
             dropped: Cell::new(false),
             phone_cmd,
+            finance_cmd,
             tools,
             css,
             tint_css,
@@ -560,6 +584,13 @@ impl Notch {
                 n.tools.update_clipboard(n.shelf.recent_texts(10));
             }
         });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(u) = finance_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.on_finance(u);
+            }
+        });
         if let Some(rx) = phone_rx {
             let weak = Rc::downgrade(&n);
             glib::spawn_future_local(async move {
@@ -608,6 +639,7 @@ impl Notch {
         glib::timeout_add_seconds_local(30, move || {
             let Some(n) = weak.upgrade() else { return glib::ControlFlow::Break };
             n.check_meeting_peek();
+            n.update_glance();
             if n.state.get() == State::Expanded && n.expanded.current_tab().as_deref() == Some("calendar") {
                 n.google.render_calendar();
             }
@@ -704,7 +736,8 @@ impl Notch {
             }
             if let Some(png) = std::env::var_os("COSMIC_NOTCH_DEBUG_PNG") {
                 let weak = Rc::downgrade(&n);
-                glib::timeout_add_local_once(Duration::from_millis(3000), move || {
+                let ms = std::env::var("COSMIC_NOTCH_DEBUG_PNG_MS").ok().and_then(|m| m.parse().ok()).unwrap_or(3000);
+                glib::timeout_add_local_once(Duration::from_millis(ms), move || {
                     if let Some(n) = weak.upgrade() {
                         n.render_png(std::path::Path::new(&png));
                     }
@@ -763,6 +796,10 @@ impl Notch {
             let mut idle = self.idle.borrow_mut();
             idle.set_slots(c.idle_left, c.idle_right);
             idle.refresh(self.theme.borrow().military_time);
+        }
+        self.expanded.set_tabs(&c.tabs);
+        if old.finance != new.finance {
+            let _ = self.finance_cmd.send(crate::finance::Command::Settings(finance_settings(&new.finance)));
         }
 
         if old.gemini != new.gemini {
@@ -879,6 +916,14 @@ impl Notch {
     // ---- media ---------------------------------------------------------------
 
     fn on_media(self: &Rc<Self>, ev: Event) {
+        let state_changed = matches!(ev, Event::State(_));
+        self.on_media_event(ev);
+        if state_changed {
+            self.update_glance();
+        }
+    }
+
+    fn on_media_event(self: &Rc<Self>, ev: Event) {
         match ev {
             Event::State(st) => {
                 let active = st.active.as_ref();
@@ -1255,6 +1300,7 @@ impl Notch {
         self.retarget();
         self.refresh_google_tab();
         self.scan_phones();
+        self.update_glance();
     }
 
     fn collapse(self: &Rc<Self>) {
@@ -1481,6 +1527,7 @@ impl Notch {
                 self.google.set_error(&e);
             }
         }
+        self.update_glance();
     }
 
     /// Opening Calendar or Mail checks for news (not on every switch).
@@ -1707,6 +1754,7 @@ impl Notch {
         if (self.idle.borrow().width() - was).abs() > 0.5 {
             self.retarget();
         }
+        self.update_glance();
     }
 
     fn refresh_log(&self) {
@@ -1732,6 +1780,62 @@ impl Notch {
             Update::Error(e) => eprintln!("[cosmic-notch] weather: {e}"),
         }
         self.retarget();
+    }
+
+    // ---- finance and the day at a glance ------------------------------------
+
+    fn on_finance(self: &Rc<Self>, u: crate::finance::Update) {
+        use crate::finance::Update;
+        match u {
+            Update::Quotes(q) => {
+                self.home.set_quotes(&q);
+                if !q.iter().any(|x| matches!(x.symbol.kind, crate::finance::Kind::Stock(_))) {
+                    self.home.set_needs_key(false);
+                }
+                let texts: Vec<String> = q.iter().map(|x| format!("{} {} {}", x.symbol.label, x.short_price(), x.change_text().replace(' ', ""))).collect();
+                let was = self.idle.borrow().width();
+                self.idle.borrow_mut().set_markets(texts);
+                if self.idle.borrow().shows_markets() && (self.idle.borrow().width() - was).abs() > 0.5 {
+                    self.retarget();
+                }
+                self.tools.update_quotes(q.iter().map(|x| (x.symbol.label.clone(), x.price_text(), x.change_text())).collect());
+            }
+            Update::NeedsKey => self.home.set_needs_key(true),
+            Update::Error(e) => {
+                eprintln!("[cosmic-notch] finance: {e}");
+                self.home.set_market_error(&e);
+            }
+        }
+    }
+
+    /// Fills the Home tab's cards from what the notch knows.
+    fn update_glance(&self) {
+        let now = crate::schedule::now();
+        let mil = self.theme.borrow().military_time;
+        let signed_in = self.google.signed_in();
+        let next = self.google.events().iter().filter(|e| !e.all_day && e.end > now).min_by_key(|e| e.start).map(|e| {
+            let when = if e.is_now(now) {
+                let end = hviews::due_text(e.end, now, mil);
+                if end.starts_with("in ") { format!("Now · ends {end}") } else { format!("Now · until {end}") }
+            } else {
+                hviews::due_text(e.start, now, mil)
+            };
+            (e.title.clone(), when)
+        });
+        let tasks = self.google.open_tasks().map(|t| (t.len(), t.first().map(|x| x.title.clone()).unwrap_or_default()));
+        let mail = self.google.inbox().map(|i| (i.unread, i.latest.first().map(|m| m.from.clone()).unwrap_or_default()));
+        let focus = self.focus.borrow().display(now).map(|d| {
+            let left = format!("{} left{}", crate::focus::mmss(d.left), if d.paused { " · paused" } else { "" });
+            (d.phase.label().to_string(), left)
+        });
+        let playing = self
+            .media_state
+            .borrow()
+            .active
+            .as_ref()
+            .filter(|t| !t.title.is_empty())
+            .map(|t| (t.title.clone(), t.artist.clone(), t.status == Status::Playing));
+        self.home.set_glance(hviews::Glance { next, tasks, mail, signed_in, focus, playing });
     }
 
     // ---- phone transfer ------------------------------------------------------
@@ -1949,6 +2053,14 @@ impl Notch {
             format!("\"{}\"{by} ({state} in {})", t.title, t.identity)
         });
         Context { now, now_playing }
+    }
+}
+
+fn finance_settings(c: &crate::config::FinanceConfig) -> crate::finance::Settings {
+    crate::finance::Settings {
+        watch: c.watch.iter().filter_map(|s| crate::finance::parse(s)).collect(),
+        currency: if c.currency.trim().is_empty() { "usd".into() } else { c.currency.trim().to_lowercase() },
+        every: Duration::from_secs(u64::from(c.poll_min.max(1)) * 60),
     }
 }
 

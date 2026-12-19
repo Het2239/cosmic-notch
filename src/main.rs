@@ -4,6 +4,7 @@
 mod audio;
 mod config;
 mod dbus;
+mod finance;
 mod focus;
 mod gemini;
 mod google;

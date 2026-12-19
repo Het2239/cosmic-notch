@@ -555,6 +555,22 @@ Send and receive files and text with the phone over the local network.
 - **Weather:** Open-Meteo (free, no key). Location from `[weather] city` or coordinates; no IP lookup without asking. Now, today's high/low and the next hours; an idle slot ("☁ 21°") and an optional rain peek. AI tool `weather`.
 - **Finance (assumed: watchlist):** stocks, crypto and currency pairs with price, day change and a small sparkline; an idle slot that rotates through them. Sources: CoinGecko (crypto), Frankfurter (currencies), and for stocks a source with a free key (Alpha Vantage or Finnhub), so no scraping. AI tool `quote`. A spending log can join later (open question).
 
+**As built (phase 12):**
+- **Home tab:** four cards under the day and weather, each opening its tab:
+  - Next: the event now or next, "Now · ends in 15 min" or "in 25 min".
+  - Tasks: open count and the first task.
+  - Mail: unread count and the newest sender.
+  - The last card is the focus timer while it runs, otherwise now playing.
+- **Watchlist** (`src/finance.rs`): up to 4 chips on Home, each with price, day change and a sparkline; a click opens its page.
+  - Crypto: CoinGecko, one call for all, 24 h change and a 7-day sparkline.
+  - Currency pairs: Frankfurter's 30-day series, change since the previous ECB rate.
+  - US stocks: Finnhub with a key pasted on Home and kept in the keyring; the sparkline is today's prices as polled.
+  - A `markets` slot for the closed notch shows each entry for 6 s, sized to the widest so the pill doesn't jump.
+  - AI tool `quote`: one symbol, or the whole watchlist.
+  - Config: `[finance] watch, currency, poll_min`.
+- **Tabs:** `[notch] tabs` picks which tabs show and in what order, applied live. There are chips on the Control tab's settings page; hiding keeps the order, and at least one tab stays.
+- **Other changes:** the surface is now 560 px tall, since the Home tab grew. In this GTK, a child of a hidden box can't be shown, so visibility is set parent first.
+
 ### 11.6 Google Drive (phase 13)
 - A **Drive** page (in the Mail tab or its own tab): recent files, search, starred; click opens in the browser; "copy link".
 - Upload from the shelf or by dropping a file on the Drive page.

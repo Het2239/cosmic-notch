@@ -6,11 +6,17 @@ use gtk::prelude::*;
 pub const WIDTH: i32 = 600;
 /// Control (sliders plus a 3-column grid), Home and Shelf (two columns) are wider.
 pub const CONTROL_WIDTH: i32 = 700;
+/// The surface is 760 px wide; leave room for the shoulders.
+const MAX_WIDTH: i32 = 740;
 
 pub struct ExpandedView {
     pub root: gtk::Box,
     stack: gtk::Stack,
+    bar: gtk::Box,
     buttons: Vec<gtk::ToggleButton>,
+    names: Vec<&'static str>,
+    /// Shown tabs, in order (indexes into `names`).
+    order: std::cell::RefCell<Vec<usize>>,
 }
 
 impl ExpandedView {
@@ -67,7 +73,45 @@ impl ExpandedView {
 
         root.append(&bar);
         root.append(&stack);
-        Self { root, stack, buttons }
+        let names: Vec<&'static str> = pages.iter().map(|p| p.0).collect();
+        let order = std::cell::RefCell::new((0..names.len()).collect());
+        Self { root, stack, bar, buttons, names, order }
+    }
+
+    /// Which tabs show, in order (`[notch] tabs`; "ai" is the AI tab).
+    /// Unknown names are skipped; an empty list shows them all.
+    pub fn set_tabs(&self, tabs: &[String]) {
+        let mut order: Vec<usize> = Vec::new();
+        for t in tabs {
+            let t = if t == "ai" { "gemini" } else { t.as_str() };
+            if let Some(i) = self.names.iter().position(|n| *n == t)
+                && !order.contains(&i)
+            {
+                order.push(i);
+            }
+        }
+        if order.is_empty() {
+            order = (0..self.names.len()).collect();
+        }
+        for (i, b) in self.buttons.iter().enumerate() {
+            b.set_visible(order.contains(&i));
+        }
+        let mut prev: Option<&gtk::ToggleButton> = None;
+        for &i in &order {
+            self.bar.reorder_child_after(&self.buttons[i], prev);
+            prev = Some(&self.buttons[i]);
+        }
+        self.bar.set_visible(order.len() > 1);
+        let current = self.current_index();
+        self.order.replace(order);
+        if current.is_none_or(|c| !self.order.borrow().contains(&c)) {
+            self.show_first_tab();
+        }
+    }
+
+    fn current_index(&self) -> Option<usize> {
+        let cur = self.current_tab()?;
+        self.names.iter().position(|n| *n == cur)
     }
 
     /// Height the open notch needs for what it shows now.
@@ -77,7 +121,11 @@ impl ExpandedView {
 
     /// Width of the open notch for the current tab.
     pub fn width(&self) -> i32 {
-        if matches!(self.current_tab().as_deref(), Some("control" | "home" | "shelf")) { CONTROL_WIDTH } else { WIDTH }
+        let base = if matches!(self.current_tab().as_deref(), Some("control" | "home" | "shelf")) { CONTROL_WIDTH } else { WIDTH };
+        // Never narrower than the content can go (the tab bar with many
+        // tabs), or the sides get clipped.
+        let min = self.root.measure(gtk::Orientation::Horizontal, -1).0;
+        base.max(min).min(MAX_WIDTH)
     }
 
     pub fn current_tab(&self) -> Option<String> {
@@ -89,7 +137,8 @@ impl ExpandedView {
     }
 
     pub fn show_first_tab(&self) {
-        self.buttons[0].set_active(true);
+        let first = self.order.borrow().first().copied().unwrap_or(0);
+        self.buttons[first].set_active(true);
     }
 
     pub fn show_tab(&self, name: &str) {
@@ -100,7 +149,10 @@ impl ExpandedView {
                 .map(|p| p.name().map(|n| n.to_string()).unwrap_or_default())
                 .collect()
         };
-        if let Some(i) = names.iter().position(|n| n == name) {
+        // A hidden tab isn't opened (a peek about it just opens the notch).
+        if let Some(i) = names.iter().position(|n| n == name)
+            && self.order.borrow().contains(&i)
+        {
             self.buttons[i].set_active(true);
         }
     }

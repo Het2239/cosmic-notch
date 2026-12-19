@@ -22,7 +22,28 @@ pub struct Config {
     pub focus: FocusConfig,
     pub log: LogConfig,
     pub phone: PhoneConfig,
+    pub finance: FinanceConfig,
 }
+
+/// The watchlist (plan.md 11.5): on the Home tab and in the `markets` slot.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FinanceConfig {
+    /// "BTC", "ETH", "crypto:<coingecko id>", "USD/INR", "AAPL" (stocks need a Finnhub key).
+    pub watch: Vec<String>,
+    /// Currency for crypto prices.
+    pub currency: String,
+    pub poll_min: u32,
+}
+
+impl Default for FinanceConfig {
+    fn default() -> Self {
+        Self { watch: vec!["BTC".into(), "ETH".into(), "EUR/USD".into()], currency: "usd".into(), poll_min: 10 }
+    }
+}
+
+/// Tabs of the open notch, in order.
+pub const ALL_TABS: [&str; 8] = ["home", "music", "calendar", "mail", "focus", "shelf", "control", "ai"];
 
 /// Phone transfer over LocalSend (plan.md 11.4). Changes apply on restart.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -237,6 +258,8 @@ pub struct NotchConfig {
     pub remember_tab: bool,
     pub fast_animations: bool,
     pub color: NotchColor,
+    /// Which tabs show, in order (names from `ALL_TABS`).
+    pub tabs: Vec<String>,
 }
 
 impl Default for NotchConfig {
@@ -253,6 +276,7 @@ impl Default for NotchConfig {
             remember_tab: true,
             fast_animations: false,
             color: NotchColor::Black,
+            tabs: ALL_TABS.iter().map(|t| (*t).to_owned()).collect(),
         }
     }
 }
@@ -290,6 +314,8 @@ pub enum Slot {
     Workspaces,
     /// "☀ 21°"
     Weather,
+    /// The watchlist, one at a time: "BTC $94.2k ▲1.2%".
+    Markets,
     /// Network, Bluetooth, Do Not Disturb and battery.
     Status,
     Empty,
@@ -313,13 +339,14 @@ monitor = ""              # connector name, e.g. "eDP-1"; empty = let COSMIC cho
 style = "hanging"         # "hanging" (over the panel, shows the clock) or "floating" (below the panel)
 floating_gap = 6          # px between the panel and the floating pill
 idle_height = 36          # 28–48
-idle_left = "clock"       # clock | date | weather | cpu | ram | workspaces | status | empty
+idle_left = "clock"       # clock | date | weather | markets | cpu | ram | workspaces | status | empty
 idle_right = "status"
 open_on = "hover"         # "hover" or "click"
 hover_delay_ms = 150
 remember_tab = true       # reopen on the tab you used last
 fast_animations = false
 color = "black"           # black | accent-soft | accent-full
+tabs = ["home", "music", "calendar", "mail", "focus", "shelf", "control", "ai"]  # which, in order
 
 [media]
 preferred_player = ""     # e.g. "chromium" or "firefox"; empty = whatever is playing
@@ -379,6 +406,13 @@ enabled = true            # send and receive with the LocalSend app (phones, oth
 alias = ""                # the name others see; empty = this computer's name
 folder = ""               # received files; empty = ~/Downloads
 port = 53317
+
+[finance]
+# Crypto ("BTC", "ETH", "crypto:<coingecko id>"), currency pairs ("USD/INR")
+# and US stocks ("AAPL": add a free finnhub.io key in the Home tab).
+watch = ["BTC", "ETH", "EUR/USD"]
+currency = "usd"          # for crypto prices
+poll_min = 10
 
 # The Gemini API key and the Google sign-in are never stored here: they
 # live in the system keyring.

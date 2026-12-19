@@ -1,5 +1,6 @@
-//! The Home tab (plan.md 11.1, 11.5): the day and the weather, reminders,
-//! water and the latest notifications. Phase 12 adds the day-at-a-glance cards.
+//! The Home tab (plan.md 11.1, 11.5): the day and the weather, cards for
+//! what's next (event, tasks, mail, music or focus) that open their tabs,
+//! the finance watchlist, reminders, water and the latest notifications.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,7 +14,77 @@ use crate::schedule::{self, Store};
 
 /// Notifications kept in the list.
 const HISTORY: usize = 30;
-const MAX_LIST_H: i32 = 250;
+const MAX_LIST_H: i32 = 200;
+/// Watchlist entries shown on the Home tab (all of them turn in the closed notch).
+const MAX_QUOTES: usize = 4;
+
+/// A day-at-a-glance card.
+pub struct Card {
+    pub root: gtk::Button,
+    icon: gtk::Image,
+    title: gtk::Label,
+    value: gtk::Label,
+    sub: gtk::Label,
+    /// The tab it opens.
+    tab: Cell<&'static str>,
+}
+
+impl Card {
+    fn new(icon: &str, title: &str, tab: &'static str) -> Self {
+        let root = gtk::Button::new();
+        root.add_css_class("home-card");
+        root.set_focus_on_click(false);
+        root.set_hexpand(true);
+        let col = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let icon = gtk::Image::from_icon_name(icon);
+        icon.set_pixel_size(14);
+        icon.add_css_class("home-card-icon");
+        let t = gtk::Label::new(Some(title));
+        t.add_css_class("home-card-title");
+        t.set_xalign(0.0);
+        top.append(&icon);
+        top.append(&t);
+        let value = gtk::Label::new(None);
+        value.add_css_class("home-card-value");
+        value.set_xalign(0.0);
+        value.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        value.set_max_width_chars(1);
+        value.set_hexpand(true);
+        let sub = gtk::Label::new(None);
+        sub.add_css_class("gc-sub");
+        sub.set_xalign(0.0);
+        sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        sub.set_max_width_chars(1);
+        col.append(&top);
+        col.append(&value);
+        col.append(&sub);
+        root.set_child(Some(&col));
+        Card { root, icon, title: t, value, sub, tab: Cell::new(tab) }
+    }
+
+    pub fn set(&self, value: &str, sub: &str) {
+        self.value.set_label(value);
+        self.sub.set_label(sub);
+        self.root.set_tooltip_text(Some(&format!("{value}\n{sub}")));
+    }
+}
+
+/// What the cards show; the notch fills it in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Glance {
+    /// (title, when) of the event happening or coming next.
+    pub next: Option<(String, String)>,
+    /// (open tasks, the first one).
+    pub tasks: Option<(usize, String)>,
+    /// (unread, newest sender).
+    pub mail: Option<(u32, String)>,
+    pub signed_in: bool,
+    /// Focus timer running: ("Focus", "12:30 left").
+    pub focus: Option<(String, String)>,
+    /// (title, artist, playing).
+    pub playing: Option<(String, String, bool)>,
+}
 
 pub struct HomeView {
     pub root: gtk::Box,
@@ -39,10 +110,23 @@ pub struct HomeView {
     notes: gtk::Box,
     notes_empty: gtk::Label,
     history: RefCell<Vec<gtk::Widget>>,
+
+    cards: [Card; 4],
+    glance: RefCell<Glance>,
+    markets: gtk::Box,
+    quotes_box: gtk::Box,
+    market_note: gtk::Label,
+    key_entry: gtk::Entry,
+    /// What the watchlist area shows. (Kept here: a hidden parent's
+    /// children can't be shown, so visibility is set parent first.)
+    has_quotes: Cell<bool>,
+    note_on: Cell<bool>,
+    key_on: Cell<bool>,
 }
 
 impl HomeView {
-    pub fn new(store: Store, on_resize: impl Fn() + 'static) -> Rc<Self> {
+    /// `on_open`: a card wants its tab. `on_key`: a Finnhub key was typed.
+    pub fn new(store: Store, on_resize: impl Fn() + 'static, on_open: impl Fn(&'static str) + 'static, on_key: impl Fn(String) + 'static) -> Rc<Self> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
 
         // ---- header: the day, and the weather
@@ -73,6 +157,39 @@ impl HomeView {
         header.append(&weather_box);
         header.append(&city_entry);
         root.append(&header);
+
+        // ---- the day at a glance ----
+        let cards = [
+            Card::new("x-office-calendar-symbolic", "Next", "calendar"),
+            Card::new("object-select-symbolic", "Tasks", "calendar"),
+            Card::new("mail-inbox-symbolic", "Mail", "mail"),
+            Card::new("audio-x-generic-symbolic", "Music", "music"),
+        ];
+        let card_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        card_row.set_homogeneous(true);
+        for c in &cards {
+            card_row.append(&c.root);
+        }
+        root.append(&card_row);
+
+        // ---- the watchlist ----
+        let markets = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let quotes_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        quotes_box.set_homogeneous(true);
+        let market_note = gtk::Label::new(None);
+        market_note.add_css_class("gc-sub");
+        market_note.set_xalign(0.0);
+        market_note.set_visible(false);
+        let key_entry = gtk::Entry::new();
+        key_entry.add_css_class("notch-entry");
+        key_entry.set_placeholder_text(Some("Stocks need a free key from finnhub.io: paste it here"));
+        key_entry.set_visibility(false);
+        WidgetExt::set_visible(&key_entry, false);
+        markets.append(&quotes_box);
+        markets.append(&market_note);
+        markets.append(&key_entry);
+        markets.set_visible(false);
+        root.append(&markets);
 
         let columns = gtk::Box::new(gtk::Orientation::Horizontal, 18);
 
@@ -165,7 +282,34 @@ impl HomeView {
             notes,
             notes_empty,
             history: RefCell::default(),
+            cards,
+            glance: RefCell::default(),
+            markets,
+            quotes_box,
+            market_note,
+            key_entry,
+            has_quotes: Cell::new(false),
+            note_on: Cell::new(false),
+            key_on: Cell::new(false),
         });
+        let on_open: Rc<dyn Fn(&'static str)> = Rc::new(on_open);
+        for i in 0..4 {
+            let (weak, on_open) = (Rc::downgrade(&v), on_open.clone());
+            v.cards[i].root.connect_clicked(move |_| {
+                if let Some(v) = weak.upgrade() {
+                    on_open(v.cards[i].tab.get());
+                }
+            });
+        }
+        v.key_entry.connect_activate(move |e| {
+            let key = e.text().trim().to_owned();
+            if !key.is_empty() {
+                e.set_text("");
+                e.set_placeholder_text(Some("Saving the key…"));
+                on_key(key);
+            }
+        });
+        v.render_glance();
 
         let weak = Rc::downgrade(&v);
         v.entry.connect_activate(move |e| {
@@ -215,7 +359,102 @@ impl HomeView {
 
     /// The Home tab is open and may want the keyboard.
     pub fn is_typing(&self) -> bool {
-        (self.entry.has_focus() && !self.entry.text().is_empty()) || self.city_entry.has_focus()
+        (self.entry.has_focus() && !self.entry.text().is_empty()) || self.city_entry.has_focus() || self.key_entry.has_focus()
+    }
+
+    pub fn set_glance(&self, g: Glance) {
+        if *self.glance.borrow() != g {
+            self.glance.replace(g);
+            self.render_glance();
+        }
+    }
+
+    fn render_glance(&self) {
+        let g = self.glance.borrow();
+        let [next, tasks, mail, last] = &self.cards;
+        if !g.signed_in {
+            next.set("Calendar", "Sign in to see events");
+            tasks.set("Tasks", "Sign in to see tasks");
+            mail.set("Mail", "Sign in to see mail");
+        } else {
+            match &g.next {
+                Some((title, when)) => next.set(title, when),
+                None => next.set("Nothing next", "Your calendar is clear"),
+            }
+            match &g.tasks {
+                None => tasks.set("Tasks", "Loading…"),
+                Some((0, _)) => tasks.set("All done", "No open tasks"),
+                Some((n, first)) => tasks.set(&format!("{n} open"), first),
+            }
+            match &g.mail {
+                None => mail.set("Mail", "Loading…"),
+                Some((0, _)) => mail.set("Inbox zero", "No unread mail"),
+                Some((n, from)) => mail.set(&format!("{n} unread"), from),
+            }
+        }
+        // The last card: the focus timer while it runs, else the music.
+        if let Some((phase, left)) = &g.focus {
+            last.tab.set("focus");
+            last.title.set_label("Focus");
+            last.icon.set_icon_name(Some("alarm-symbolic"));
+            last.set(phase, left);
+        } else {
+            last.tab.set("music");
+            last.title.set_label("Music");
+            last.icon.set_icon_name(Some("audio-x-generic-symbolic"));
+            match &g.playing {
+                Some((title, artist, playing)) => {
+                    let sub = match (artist.is_empty(), playing) {
+                        (true, true) => "Playing".to_string(),
+                        (true, false) => "Paused".to_string(),
+                        (false, true) => artist.clone(),
+                        (false, false) => format!("{artist} · paused"),
+                    };
+                    last.set(title, &sub);
+                }
+                None => last.set("Nothing playing", "Music, videos, podcasts"),
+            }
+        }
+    }
+
+    /// The watchlist (empty hides it).
+    pub fn set_quotes(&self, quotes: &[crate::finance::Quote]) {
+        while let Some(c) = self.quotes_box.first_child() {
+            self.quotes_box.remove(&c);
+        }
+        for q in quotes.iter().take(MAX_QUOTES) {
+            self.quotes_box.append(&quote_chip(q));
+        }
+        self.has_quotes.set(!quotes.is_empty());
+        if !quotes.is_empty() {
+            self.note_on.set(false);
+        }
+        self.update_markets_visible();
+    }
+
+    /// Stocks are listed but there's no key (`false` once one works).
+    pub fn set_needs_key(&self, needs: bool) {
+        self.key_on.set(needs);
+        if !needs {
+            self.key_entry.set_placeholder_text(Some("Stocks need a free key from finnhub.io: paste it here"));
+        }
+        self.update_markets_visible();
+    }
+
+    /// Why prices didn't load (shown only when there are none).
+    pub fn set_market_error(&self, e: &str) {
+        self.market_note.set_label(&format!("Couldn't load prices: {e}"));
+        self.note_on.set(!self.has_quotes.get());
+        self.update_markets_visible();
+    }
+
+    fn update_markets_visible(&self) {
+        let any = self.has_quotes.get() || self.note_on.get() || self.key_on.get();
+        self.markets.set_visible(any);
+        self.quotes_box.set_visible(self.has_quotes.get());
+        self.market_note.set_visible(self.note_on.get());
+        WidgetExt::set_visible(&self.key_entry, self.key_on.get());
+        (self.on_resize)();
     }
 
     pub fn set_military_time(&self, mil: bool) {
@@ -443,3 +682,72 @@ pub fn due_text(due: i64, now: i64, mil: bool) -> String {
         format!("{day} {t}")
     }
 }
+
+/// One watchlist entry: name, price, change and a sparkline; a click opens its page.
+fn quote_chip(q: &crate::finance::Quote) -> gtk::Button {
+    let b = gtk::Button::new();
+    b.add_css_class("home-quote");
+    b.set_focus_on_click(false);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    col.set_hexpand(true);
+    let name = gtk::Label::new(Some(&q.symbol.label));
+    name.add_css_class("home-card-title");
+    name.set_xalign(0.0);
+    let price = gtk::Label::new(Some(&q.price_text()));
+    price.add_css_class("home-quote-price");
+    price.set_xalign(0.0);
+    price.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    price.set_max_width_chars(1);
+    let up = q.change >= 0.0;
+    let change = gtk::Label::new(Some(&q.change_text()));
+    change.add_css_class(if up { "home-up" } else { "home-down" });
+    change.set_xalign(0.0);
+    col.append(&name);
+    col.append(&price);
+    col.append(&change);
+    row.append(&col);
+    row.append(&sparkline(&q.spark, up));
+    b.set_child(Some(&row));
+    b.set_tooltip_text(Some(&format!("{} {} ({} today)\nClick for more", q.symbol.label, q.price_text(), q.change_text())));
+    let url = q.url();
+    b.connect_clicked(move |_| crate::ui::launch(&["xdg-open", &url]));
+    b
+}
+
+/// A small line chart of `points`, green going up and red going down.
+fn sparkline(points: &[f64], up: bool) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(54);
+    area.set_content_height(30);
+    area.set_valign(gtk::Align::Center);
+    area.add_css_class(if up { "home-up" } else { "home-down" });
+    let pts = points.to_vec();
+    area.set_draw_func(move |w, cr, width, height| {
+        if pts.len() < 2 {
+            return;
+        }
+        let (lo, hi) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), &p| (a.min(p), b.max(p)));
+        let span = if hi - lo > 0.0 { hi - lo } else { 1.0 };
+        let (w_, h_) = (width as f64, height as f64 - 4.0);
+        let x = |i: usize| i as f64 / (pts.len() - 1) as f64 * w_;
+        let y = |p: f64| 2.0 + h_ - (p - lo) / span * h_;
+        let c = w.color();
+        cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, 1.0);
+        cr.set_line_width(1.6);
+        cr.set_line_join(gtk::cairo::LineJoin::Round);
+        cr.move_to(x(0), y(pts[0]));
+        for (i, p) in pts.iter().enumerate().skip(1) {
+            cr.line_to(x(i), y(*p));
+        }
+        let _ = cr.stroke_preserve();
+        // A soft fill under the line.
+        cr.line_to(w_, h_ + 4.0);
+        cr.line_to(0.0, h_ + 4.0);
+        cr.close_path();
+        cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, 0.12);
+        let _ = cr.fill();
+    });
+    area
+}
+

@@ -51,6 +51,8 @@ struct Snapshot {
     clipboard: Vec<String>,
     /// LocalSend devices nearby: (fingerprint, name).
     phone_devices: Vec<(String, String)>,
+    /// The watchlist: (symbol, price, change).
+    quotes: Vec<(String, String, String)>,
 }
 
 struct Inner {
@@ -115,6 +117,10 @@ impl Tools {
         }
     }
 
+    pub fn update_quotes(&self, q: Vec<(String, String, String)>) {
+        self.snap().quotes = q;
+    }
+
     pub fn update_phone_devices(&self, list: Vec<(String, String)>) {
         self.snap().phone_devices = list;
     }
@@ -168,6 +174,8 @@ impl Tools {
     pub async fn call(&self, name: &str, args: &Value) -> (Value, Done) {
         let result = if name.starts_with("calendar_") || name.starts_with("gmail_") {
             self.run_google(name, args).await
+        } else if name == "quote" {
+            self.quote(args).await
         } else {
             self.run(name, args)
         };
@@ -182,6 +190,25 @@ impl Tools {
             Err(e) => (json!({"ok": false, "error": e}), format!("Couldn't {}: {e}", describe(name)), false),
         };
         (response, Done { note, ok })
+    }
+
+    /// A price: one symbol, or the whole watchlist.
+    async fn quote(&self, args: &Value) -> Result<(String, Option<Value>), String> {
+        let sym = args["symbol"].as_str().unwrap_or("").trim().to_owned();
+        if sym.is_empty() {
+            let list: Vec<Value> = self.snap().quotes.iter().map(|(s, p, c)| json!({"symbol": s, "price": p, "change_24h": c})).collect();
+            return Ok(("Checked the watchlist".into(), Some(json!({"watchlist": list}))));
+        }
+        let parsed = crate::finance::parse(&sym).ok_or("not a symbol I understand")?;
+        let currency = args["currency"].as_str().unwrap_or("usd").to_lowercase();
+        let q = crate::finance::quote_now(&parsed, &currency).await?;
+        Ok((
+            format!("Checked {}", q.symbol.label),
+            Some(json!({"symbol": q.symbol.label, "price": q.price_text(), "change": q.change_text(), "period": match q.symbol.kind {
+                crate::finance::Kind::Pair(..) => "since the previous day's ECB rate",
+                _ => "last 24 hours",
+            }})),
+        ))
     }
 
     /// `Ok((what was done, data for the model))` or why not.
@@ -713,6 +740,13 @@ pub fn declarations() -> Value {
             "required": ["text"],
         }))),
         f("log_today", "Today's quick log notes.", None),
+        f("quote", "A price: crypto (BTC, ETH, or crypto:<coingecko id>), a currency pair (USD/INR) or a US stock (AAPL). No symbol: the user's watchlist.", Some(json!({
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string"},
+                "currency": {"type": "string", "description": "For crypto: usd, inr, eur… (default usd)."},
+            },
+        }))),
         f("phone_send", "Send text (a link, a note) or a file to the user's phone or another device over LocalSend.", Some(json!({
             "type": "object",
             "properties": {
@@ -822,6 +856,7 @@ fn describe(name: &str) -> &'static str {
         "log_add" => "add the note",
         "clipboard_copy" => "copy that",
         "phone_send" => "send that",
+        "quote" => "get that price",
         "calendar_create" => "add the event",
         "gmail_unread" => "check your inbox",
         "gmail_read" => "read that email",

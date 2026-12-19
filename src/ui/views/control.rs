@@ -137,6 +137,10 @@ pub struct ControlView {
     open_on_tile: Tile,
     lyrics_tile: Tile,
     config_tile: Tile,
+    /// Tab on/off chips (name, chip).
+    tab_chips: Vec<(&'static str, gtk::ToggleButton)>,
+    /// Chips are being set from the config, not clicked.
+    setting_chips: Cell<bool>,
     cfg: RefCell<Config>,
     /// The workspaces of the notch's monitor.
     workspaces: RefCell<Option<workspaces::Group>>,
@@ -433,7 +437,28 @@ impl ControlView {
         notch_page.attach(&open_on_tile.root, 0, 1, 1, 1);
         notch_page.attach(&lyrics_tile.root, 1, 1, 1, 1);
         notch_page.attach(&config_tile.root, 2, 1, 1, 1);
-        pages.add_named(&notch_page, Some("notch"));
+        notch_page.set_vexpand(true);
+        // Which tabs show.
+        let tabs_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        tabs_row.add_css_class("cc-tabs");
+        tabs_row.set_halign(gtk::Align::Center);
+        let mut tab_chips = Vec::new();
+        for t in config::ALL_TABS {
+            let title = match t {
+                "ai" => "AI".to_string(),
+                _ => { let mut c = t.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }
+            };
+            let chip = gtk::ToggleButton::with_label(&title);
+            chip.add_css_class("cc-tab-chip");
+            chip.set_focus_on_click(false);
+            chip.set_tooltip_text(Some("Show or hide this tab"));
+            tabs_row.append(&chip);
+            tab_chips.push((t, chip));
+        }
+        let notch_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        notch_box.append(&notch_page);
+        notch_box.append(&tabs_row);
+        pages.add_named(&notch_box, Some("notch"));
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         body.append(&brightness);
         body.append(&volume);
@@ -532,6 +557,8 @@ impl ControlView {
             open_on_tile,
             lyrics_tile,
             config_tile,
+            tab_chips,
+            setting_chips: Cell::new(false),
             cfg: RefCell::new(Config::default()),
             workspaces: RefCell::new(None),
             monitors: RefCell::new(Vec::new()),
@@ -623,6 +650,14 @@ impl ControlView {
             on(w, |v| {
                 let on = !v.cfg.borrow().media.lyrics;
                 v.set_option("media", "lyrics", &on.to_string());
+            });
+        }
+        for (name, chip) in &self.tab_chips {
+            let (weak, name) = (Rc::downgrade(self), *name);
+            chip.connect_toggled(move |c| {
+                if let Some(v) = weak.upgrade() {
+                    v.toggle_tab(name, c.is_active());
+                }
             });
         }
         for w in [&self.config_tile.circle, &self.config_tile.body] {
@@ -872,6 +907,39 @@ impl ControlView {
         let click = c.notch.open_on == OpenOn::Click;
         self.open_on_tile.set(click, "input-mouse-symbolic", if click { "Click" } else { "Hover" });
         self.lyrics_tile.set(c.media.lyrics, "audio-x-generic-symbolic", if c.media.lyrics { "On" } else { "Off" });
+        self.setting_chips.set(true);
+        for (name, chip) in &self.tab_chips {
+            chip.set_active(c.notch.tabs.is_empty() || c.notch.tabs.iter().any(|t| t == name));
+        }
+        self.setting_chips.set(false);
+    }
+
+    /// A tab chip was clicked: add or remove that tab, keeping the order.
+    fn toggle_tab(&self, name: &str, on: bool) {
+        if self.setting_chips.get() {
+            return;
+        }
+        let mut tabs = self.cfg.borrow().notch.tabs.clone();
+        if tabs.is_empty() {
+            tabs = config::ALL_TABS.iter().map(|t| (*t).to_owned()).collect();
+        }
+        if on {
+            if !tabs.iter().any(|t| t == name) {
+                // Before the first tab that comes after it by default.
+                let rank = |t: &str| config::ALL_TABS.iter().position(|x| *x == t).unwrap_or(usize::MAX);
+                let at = tabs.iter().position(|t| rank(t) > rank(name)).unwrap_or(tabs.len());
+                tabs.insert(at, name.to_owned());
+            }
+        } else {
+            tabs.retain(|t| t != name);
+            if tabs.is_empty() {
+                // Keep at least one: undo.
+                self.set_config(&self.cfg.borrow().clone());
+                return;
+            }
+        }
+        let list: Vec<String> = tabs.iter().map(|t| format!("\"{t}\"")).collect();
+        self.set_option("notch", "tabs", &format!("[{}]", list.join(", ")));
     }
 
     /// Writes one setting; the config watcher then applies it.

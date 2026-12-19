@@ -56,6 +56,8 @@ pub struct IdleView {
     peeking: Option<usize>,
     /// "21° Cloudy" for `weather` slots.
     weather: String,
+    /// "BTC $94.2k ▲1.2%" for `markets` slots, shown in turn.
+    markets: Vec<String>,
     /// The focus timer: a ring and mm:ss in place of the right side.
     focus: gtk::Box,
     focus_ring: gtk::DrawingArea,
@@ -123,6 +125,7 @@ impl IdleView {
             peek_label,
             peeking: None,
             weather: String::new(),
+            markets: Vec::new(),
             focus,
             focus_ring,
             focus_label,
@@ -196,6 +199,16 @@ impl IdleView {
         if r == Slot::Weather {
             self.right.label.set_label(&self.weather);
         }
+    }
+
+    /// The watchlist for `markets` slots.
+    pub fn set_markets(&mut self, list: Vec<String>) {
+        self.markets = list;
+    }
+
+    /// Whether a slot shows the watchlist (its width depends on it).
+    pub fn shows_markets(&self) -> bool {
+        self.slots.0 == Slot::Markets || self.slots.1 == Slot::Markets
     }
 
     /// The workspaces of the notch's monitor, for `workspaces` slots.
@@ -304,6 +317,8 @@ impl IdleView {
             Slot::Workspaces => self.left.dots.count().max(1) as f32 * 12.0 + 12.0,
             Slot::Status => 110.0,
             Slot::Weather => (self.weather.chars().count() as f32 * 7.5).max(40.0),
+            // The widest entry, so the pill doesn't jump as they turn.
+            Slot::Markets => (self.markets.iter().map(|m| m.chars().count()).max().unwrap_or(0) as f32 * 7.2).max(40.0),
             _ => 70.0,
         }
     }
@@ -331,6 +346,11 @@ impl IdleView {
             Slot::Clock => fmt("%-I:%M %p"),
             Slot::Date => fmt("%a %-d %b"),
             Slot::Weather => self.weather.clone(),
+            Slot::Markets => {
+                // A new one every 6 seconds.
+                let n = self.markets.len();
+                if n == 0 { String::new() } else { self.markets[(crate::schedule::now() / 6) as usize % n].clone() }
+            }
             Slot::Cpu => self.cpu.sample().map_or_else(String::new, |p| format!("CPU {p:.0}%")),
             Slot::Ram => ram_percent().map_or_else(String::new, |p| format!("RAM {p:.0}%")),
         }

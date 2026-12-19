@@ -99,7 +99,7 @@ window.notch-surface {{ background: transparent; }}
   box-shadow: none;
   color: rgba(255,255,255,0.6);
   border-radius: 999px;
-  padding: 4px 14px;
+  padding: 4px 11px;
   font-weight: 600;
   min-height: 0;
 }}
@@ -324,6 +324,16 @@ image.round {{ border-radius: 999px; }}
 .home-water trough {{ background: transparent; border: none; box-shadow: none; padding: 0; }}
 .notch-icon-button.home-plus {{ background: alpha(#5bb8ff, 0.25); color: #fff; }}
 .notch-icon-button.home-plus:hover {{ background: alpha(#5bb8ff, 0.45); }}
+.home-card, .home-quote {{ background: rgba(255,255,255,0.06); border: none; box-shadow: none; border-radius: 14px; padding: 8px 12px; min-height: 0; }}
+.home-card:hover, .home-quote:hover {{ background: rgba(255,255,255,0.11); }}
+.home-card-title {{ font-size: 11px; font-weight: 700; color: rgba(255,255,255,0.5); letter-spacing: 0.4px; }}
+.home-card-icon {{ color: {accent}; }}
+.home-card-value {{ font-size: 15px; font-weight: 800; color: #fff; }}
+.home-quote-price {{ font-size: 14px; font-weight: 800; color: #fff; font-feature-settings: "tnum"; }}
+.home-up {{ color: #6fe0a0; font-size: 12px; font-weight: 700; }}
+.home-down {{ color: #ff7a7a; font-size: 12px; font-weight: 700; }}
+.cc-tab-chip {{ background: rgba(255,255,255,0.06); color: rgba(255,255,255,0.55); border: none; box-shadow: none; border-radius: 999px; min-height: 0; padding: 3px 10px; font-size: 12px; }}
+.cc-tab-chip:checked {{ background: alpha({accent}, 0.30); color: #fff; }}
 /* Shelf */
 .shelf-drop {{ border-radius: 14px; border: 1.5px dashed rgba(255,255,255,0.14); padding: 4px; }}
 .shelf-drop.hover {{ border-color: {accent}; background: alpha({accent}, 0.10); }}

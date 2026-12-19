@@ -411,6 +411,16 @@ impl GoogleViews {
         self.render_calendar();
     }
 
+    /// Open tasks (not ticked off here), if they loaded.
+    pub fn open_tasks(&self) -> Option<Vec<Task>> {
+        let ticked = self.ticked.borrow();
+        self.tasks.borrow().as_ref().ok().map(|t| t.iter().filter(|x| !ticked.contains(&x.id)).cloned().collect())
+    }
+
+    pub fn inbox(&self) -> Option<Inbox> {
+        self.inbox.borrow().clone()
+    }
+
     pub fn events(&self) -> std::cell::Ref<'_, Vec<Event>> {
         self.events.borrow()
     }
