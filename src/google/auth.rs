@@ -16,13 +16,20 @@ use crate::runtime;
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-/// Read and write calendar events (for "add a meeting"), read mail.
 /// Events on all calendars (read and add), which calendars there are
 /// (read-only), tasks (read and tick off), and mail (read-only).
 pub const SCOPES: &str = "https://www.googleapis.com/auth/calendar.events \
 https://www.googleapis.com/auth/calendar.calendarlist.readonly \
 https://www.googleapis.com/auth/tasks \
 https://www.googleapis.com/auth/gmail.readonly";
+/// Drive, when it's turned on: read everything; create files, for uploads.
+pub const DRIVE_SCOPES: &str = "https://www.googleapis.com/auth/drive.readonly \
+https://www.googleapis.com/auth/drive.file";
+
+/// What to ask for at sign-in.
+pub fn scopes() -> String {
+    if super::drive_enabled() { format!("{SCOPES} {DRIVE_SCOPES}") } else { SCOPES.to_owned() }
+}
 /// How long to wait for the user in the browser.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 
@@ -94,13 +101,14 @@ pub async fn sign_in(client: &Client, open: impl Fn(&str)) -> Result<Tokens, Str
     let verifier = B64URL.encode(random(32)?);
     let challenge = B64URL.encode(Sha256::digest(verifier.as_bytes()));
     let state = B64URL.encode(random(16)?);
+    let scopes = scopes();
     let url = reqwest::Url::parse_with_params(
         AUTH_URL,
         &[
             ("client_id", client.id.as_str()),
             ("redirect_uri", &redirect),
             ("response_type", "code"),
-            ("scope", SCOPES),
+            ("scope", &scopes),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
             ("state", &state),

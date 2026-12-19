@@ -19,6 +19,9 @@ const MAX_CLIPS: usize = 50;
 const MAX_IMAGES: usize = 10;
 const MAX_LIST_H: i32 = 260;
 
+/// Sends files to Google Drive.
+type Uploader = Box<dyn Fn(Vec<PathBuf>)>;
+
 struct Clip {
     content: Content,
     time: i64,
@@ -49,6 +52,10 @@ pub struct ShelfView {
     search: gtk::Entry,
     /// Itself, for the rows' handlers.
     me: RefCell<std::rc::Weak<ShelfView>>,
+    /// Uploads files to Google Drive.
+    on_drive: RefCell<Option<Uploader>>,
+    /// `[google] drive`: shows the upload button on files.
+    drive_on: Cell<bool>,
 }
 
 impl ShelfView {
@@ -127,6 +134,8 @@ impl ShelfView {
             clip_list,
             search,
             me: RefCell::default(),
+            on_drive: RefCell::new(None),
+            drive_on: Cell::new(false),
         });
         v.me.replace(Rc::downgrade(&v));
 
@@ -259,6 +268,16 @@ impl ShelfView {
             .collect()
     }
 
+    pub fn set_on_drive(&self, f: impl Fn(Vec<PathBuf>) + 'static) {
+        self.on_drive.replace(Some(Box::new(f)));
+    }
+
+    pub fn set_drive_enabled(&self, on: bool) {
+        if self.drive_on.replace(on) != on {
+            self.render_files();
+        }
+    }
+
     /// Puts text on the clipboard (it then shows up in the history).
     pub fn copy_text(&self, text: &str) {
         let _ = self.clip_cmd.send(Command::Set(Content::Text(text.to_owned())));
@@ -324,10 +343,12 @@ impl ShelfView {
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         actions.add_css_class("shelf-actions");
         let send = small_button("phone-symbolic", "Send to phone");
+        let drive = small_button("folder-remote-symbolic", "Upload to Google Drive");
         let show = small_button("folder-open-symbolic", "Show in folder");
         let copy = small_button("edit-copy-symbolic", "Copy path");
         let remove = small_button("window-close-symbolic", "Remove from shelf");
         actions.append(&send);
+        actions.append(&drive);
         actions.append(&show);
         actions.append(&copy);
         actions.append(&remove);
@@ -379,6 +400,15 @@ impl ShelfView {
         send.connect_clicked(move |b| {
             if let Some(v) = weak.upgrade() {
                 v.phone.send(vec![Item::File(p2.clone())], b);
+            }
+        });
+        let (weak, p3) = (self.weak(), p.clone());
+        drive.set_visible(self.drive_on.get() && !p.is_dir());
+        drive.connect_clicked(move |_| {
+            if let Some(v) = weak.upgrade()
+                && let Some(f) = v.on_drive.borrow().as_ref()
+            {
+                f(vec![p3.clone()]);
             }
         });
         let f = file.clone();

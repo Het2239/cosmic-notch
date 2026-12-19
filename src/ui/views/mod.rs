@@ -1,5 +1,7 @@
 pub mod bars;
 pub mod control;
+pub mod apps;
+pub mod drive;
 pub mod expanded;
 pub mod focus;
 pub mod gemini;
@@ -8,6 +10,7 @@ pub mod home;
 pub mod gradient_label;
 pub mod idle;
 pub mod media;
+pub mod monitor;
 pub mod phone;
 pub mod shelf;
 pub mod status;

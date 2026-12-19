@@ -15,7 +15,9 @@ use super::shape::{Fill, Geom, NotchShape};
 use super::theme::{self, Theme};
 use super::views::expanded::ExpandedView;
 use super::views::idle::IdleView;
+use super::views::apps::AppsView;
 use super::views::control::ControlView;
+use super::views::drive::DriveView;
 use super::views::gemini::GeminiView;
 use super::views::google::{self as gviews, GoogleViews};
 use super::views::focus::{Action as FocusAction, FocusView};
@@ -158,6 +160,18 @@ pub struct Notch {
     focus_view: Rc<FocusView>,
     focus: RefCell<crate::focus::Focus>,
     focus_dnd: Cell<bool>,
+    /// The Drive tab.
+    drive: Rc<DriveView>,
+    /// The Apps tab: launcher and window switcher.
+    apps: Rc<AppsView>,
+    win_cmd: tokio::sync::mpsc::UnboundedSender<crate::system::windows::Command>,
+    windows: RefCell<crate::system::windows::State>,
+    /// Screenshots and recording; when the running recording started.
+    capture_cmd: tokio::sync::mpsc::UnboundedSender<crate::capture::Command>,
+    rec_since: Cell<Option<std::time::Instant>>,
+    /// The system monitor, and how often it samples now.
+    sysmon_cmd: tokio::sync::mpsc::UnboundedSender<crate::sysmon::Command>,
+    monitor_every: Cell<Option<Duration>>,
     /// The Shelf tab: dropped files and the clipboard history.
     shelf: Rc<ShelfView>,
     /// Files are being dragged over the notch.
@@ -264,6 +278,12 @@ impl Notch {
             Duration::from_secs(u64::from(cfg.google.gmail_poll_min.max(1)) * 60),
         );
         let (confirm_tx, confirm_rx) = async_channel::unbounded();
+        let (drive_rx, drive_cmd) = crate::google::drive::start(google_account.clone());
+        // Windows, screen capture and the system monitor (Apps tab, Control tab, AI).
+        let (win_rx, win_cmd) = crate::system::windows::start();
+        let (capture_rx, capture_cmd) = crate::capture::start();
+        let (sysmon_rx, sysmon_cmd) = crate::sysmon::start();
+        tools.set_desktop(win_cmd.clone(), capture_cmd.clone());
         tools.set_google(google_account, confirm_tx);
         // Reminders and water (Home tab and AI), and other apps' notifications.
         let (schedule, schedule_rx) = crate::schedule::Store::load();
@@ -406,14 +426,72 @@ impl Notch {
         shelf.phone.set_cmd(phone_cmd.clone());
         tools.set_phone(phone_cmd.clone());
 
+        let drive = {
+            let (m1, m2, m3) = (me.clone(), me.clone(), me.clone());
+            let gcmd = google_cmd.clone();
+            DriveView::new(
+                drive_cmd,
+                move || {
+                    if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
+                        n.retarget();
+                    }
+                },
+                move || {
+                    let _ = gcmd.send(crate::google::Command::SignIn(None));
+                },
+                move |tab| {
+                    if let Some(n) = m2.get().and_then(|w| w.upgrade()) {
+                        n.expanded.show_tab(tab);
+                    }
+                },
+                move |link| {
+                    if let Some(n) = m3.get().and_then(|w| w.upgrade()) {
+                        n.shelf.copy_text(link);
+                    }
+                },
+            )
+        };
+        {
+            let d = drive.clone();
+            let flash = shelf.phone.clone();
+            shelf.set_on_drive(move |paths| {
+                flash.flash("Uploading to Google Drive…", false);
+                d.upload(paths);
+            });
+        }
+
+        let apps = {
+            let (m1, m2, m3) = (me.clone(), me.clone(), me.clone());
+            AppsView::new(
+                win_cmd.clone(),
+                move || {
+                    if let Some(n) = m1.get().and_then(|w| w.upgrade()) {
+                        n.collapse();
+                    }
+                },
+                move || {
+                    if let Some(n) = m2.get().and_then(|w| w.upgrade()) {
+                        n.retarget();
+                    }
+                },
+                move |c| {
+                    if let Some(n) = m3.get().and_then(|w| w.upgrade()) {
+                        n.capture(c);
+                    }
+                },
+            )
+        };
+
         let idle = IdleView::new();
         let expanded = ExpandedView::new(&[
             ("home", "Home", home.root.clone().upcast()),
             ("music", "Music", media.root.clone().upcast()),
             ("calendar", "Calendar", google.calendar.clone().upcast()),
             ("mail", "Mail", google.mail.clone().upcast()),
+            ("drive", "Drive", drive.root.clone().upcast()),
             ("focus", "Focus", focus_view.root.clone().upcast()),
             ("shelf", "Shelf", shelf.root.clone().upcast()),
+            ("apps", "Apps", apps.root.clone().upcast()),
             ("control", "Control", control.root.clone().upcast()),
             ("gemini", AI_TAB_TITLE, gemini.root.clone().upcast()),
         ]);
@@ -452,6 +530,14 @@ impl Notch {
             focus_view,
             focus: RefCell::new(crate::focus::Focus::new(focus_settings(&cfg.focus))),
             focus_dnd: Cell::new(false),
+            drive,
+            apps,
+            win_cmd,
+            windows: RefCell::default(),
+            capture_cmd,
+            rec_since: Cell::new(None),
+            sysmon_cmd,
+            monitor_every: Cell::new(None),
             shelf,
             drop_hover: Cell::new(false),
             shortcut_open: Cell::new(false),
@@ -505,6 +591,25 @@ impl Notch {
                 }
                 n.refresh_google_tab();
                 n.scan_phones();
+                if n.expanded.current_tab().as_deref() == Some("drive") {
+                    n.drive.refresh();
+                }
+                if n.expanded.current_tab().as_deref() == Some("apps") {
+                    n.apps.refresh();
+                }
+                n.update_monitor();
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        n.control.set_on_monitor(move |_| {
+            if let Some(n) = weak.upgrade() {
+                n.update_monitor();
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        n.home.set_on_note(move |app, desktop| {
+            if let Some(n) = weak.upgrade() {
+                n.open_note_app(app, desktop);
             }
         });
         // Gemini stays open until Esc or a click elsewhere (focus moves away).
@@ -582,6 +687,37 @@ impl Notch {
                 }
                 n.shelf.push_clip(c);
                 n.tools.update_clipboard(n.shelf.recent_texts(10));
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(st) = win_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.apps.set_windows(&st);
+                n.tools.update_windows(&st);
+                n.windows.replace(st);
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(s) = sysmon_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.control.set_stats(&s);
+                n.idle.borrow_mut().set_stats(&s);
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(u) = capture_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.on_capture(u);
+            }
+        });
+        let weak = Rc::downgrade(&n);
+        glib::spawn_future_local(async move {
+            while let Ok(u) = drive_rx.recv().await {
+                let Some(n) = weak.upgrade() else { break };
+                n.on_drive(u);
             }
         });
         let weak = Rc::downgrade(&n);
@@ -683,6 +819,15 @@ impl Notch {
                     }
                 }
             });
+            // COSMIC_NOTCH_DEBUG_REC=1 shows a recording in progress (nothing is recorded).
+            if std::env::var_os("COSMIC_NOTCH_DEBUG_REC").is_some() {
+                let weak = Rc::downgrade(&n);
+                glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                    if let Some(n) = weak.upgrade() {
+                        n.on_capture(crate::capture::Update::Recording(true));
+                    }
+                });
+            }
             // COSMIC_NOTCH_DEBUG_FOCUS=<minutes> starts the focus timer.
             if let Some(m) = std::env::var_os("COSMIC_NOTCH_DEBUG_FOCUS") {
                 let m = m.to_string_lossy().parse().ok();
@@ -699,6 +844,7 @@ impl Notch {
                 glib::timeout_add_local_once(Duration::from_millis(1000), move || {
                     if let Some(n) = weak.upgrade() {
                         n.google.show_sample();
+                        n.drive.show_sample();
                     }
                 });
             }
@@ -797,7 +943,17 @@ impl Notch {
             idle.set_slots(c.idle_left, c.idle_right);
             idle.refresh(self.theme.borrow().military_time);
         }
-        self.expanded.set_tabs(&c.tabs);
+        crate::google::set_drive_enabled(new.google.drive);
+        self.shelf.set_drive_enabled(new.google.drive);
+        let tabs: Vec<String> = if new.google.drive {
+            c.tabs.clone()
+        } else {
+            let all: Vec<String> = crate::config::ALL_TABS.iter().map(|t| (*t).to_owned()).collect();
+            let list = if c.tabs.is_empty() { &all } else { &c.tabs };
+            list.iter().filter(|t| *t != "drive").cloned().collect()
+        };
+        self.expanded.set_tabs(&tabs);
+        self.update_monitor(); // an idle slot may need it now
         if old.finance != new.finance {
             let _ = self.finance_cmd.send(crate::finance::Command::Settings(finance_settings(&new.finance)));
         }
@@ -878,6 +1034,7 @@ impl Notch {
         self.google.set_military_time(t.military_time);
         self.home.set_military_time(t.military_time);
         self.shelf.set_military_time(t.military_time);
+        self.drive.set_military_time(t.military_time);
         self.theme.replace(t);
         self.update_fill();
     }
@@ -1079,6 +1236,7 @@ impl Notch {
                 n.control.set_military_time(mil);
             }
             n.focus_tick();
+            n.tick_recording();
             glib::ControlFlow::Continue
         });
     }
@@ -1301,6 +1459,13 @@ impl Notch {
         self.refresh_google_tab();
         self.scan_phones();
         self.update_glance();
+        if self.expanded.current_tab().as_deref() == Some("drive") {
+            self.drive.refresh();
+        }
+        if self.expanded.current_tab().as_deref() == Some("apps") {
+            self.apps.refresh();
+        }
+        self.update_monitor();
     }
 
     fn collapse(self: &Rc<Self>) {
@@ -1315,6 +1480,8 @@ impl Notch {
         self.idle.borrow().root.set_can_target(true);
         cancel(&self.media_timer); // nothing ticks while closed
         self.control.reset();
+        self.apps.clear_search();
+        self.update_monitor();
         self.update_fill();
         self.update_glow();
         self.retarget();
@@ -1359,8 +1526,12 @@ impl Notch {
             if let Some(n) = weak.upgrade() {
                 n.dropped.set(false);
                 n.drop_hover.set(true);
+                // Already open on Drive: the drop is an upload, stay there.
+                let on_drive = n.state.get() == State::Expanded && n.expanded.current_tab().as_deref() == Some("drive");
                 n.expand();
-                n.expanded.show_tab("shelf");
+                if !on_drive {
+                    n.expanded.show_tab("shelf");
+                }
                 n.shelf.set_drop_hover(true);
             }
         });
@@ -1488,6 +1659,8 @@ impl Notch {
             || self.home.is_typing()
             || self.focus_view.is_typing()
             || self.shelf.is_typing()
+            || self.drive.is_typing()
+            || self.apps.is_typing()
             || self.shelf.is_dragging()
             || self.drop_hover.get()
         {
@@ -1511,6 +1684,7 @@ impl Notch {
         match u {
             Update::Account(st) => {
                 eprintln!("[cosmic-notch] Google: {st:?}");
+                self.drive.set_signed_in(st == crate::google::Status::SignedIn);
                 self.google.set_account(st);
             }
             Update::Calendar(events) => {
@@ -1524,6 +1698,7 @@ impl Notch {
             }
             Update::Error(e) => {
                 eprintln!("[cosmic-notch] Google: {e}");
+                self.drive.sign_in_failed();
                 self.google.set_error(&e);
             }
         }
@@ -1780,6 +1955,128 @@ impl Notch {
             Update::Error(e) => eprintln!("[cosmic-notch] weather: {e}"),
         }
         self.retarget();
+    }
+
+    // ---- apps, windows, capture, system monitor ---------------------------------
+
+    /// `cosmic-notch apps`: the Apps tab, ready to type an app's name.
+    pub fn open_apps(self: &Rc<Self>) {
+        self.expand();
+        self.expanded.show_tab("apps");
+        self.apps.refresh();
+        self.shortcut_open.set(true);
+        self.window.set_keyboard_mode(KeyboardMode::Exclusive);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            if let Some(n) = weak.upgrade() {
+                if n.state.get() == State::Expanded {
+                    n.window.set_keyboard_mode(KeyboardMode::OnDemand);
+                }
+                n.apps.focus_search();
+            }
+        });
+        self.apps.focus_search();
+    }
+
+    /// Screenshots and recordings start with the notch closed, so it isn't in them.
+    pub fn capture(self: &Rc<Self>, c: crate::capture::Command) {
+        use crate::capture::Command;
+        let stopping = matches!(c, Command::StopRecording) || (matches!(c, Command::ToggleRecording) && self.rec_since.get().is_some());
+        if stopping {
+            let _ = self.capture_cmd.send(c);
+            return;
+        }
+        let wait = if self.state.get() == State::Expanded { 450 } else { 0 };
+        self.collapse();
+        let tx = self.capture_cmd.clone();
+        glib::timeout_add_local_once(Duration::from_millis(wait), move || {
+            let _ = tx.send(c);
+        });
+    }
+
+    fn on_capture(self: &Rc<Self>, u: crate::capture::Update) {
+        use crate::capture::Update;
+        match u {
+            Update::Shot(path) => {
+                // Also on the clipboard, ready to paste.
+                if let Ok(t) = gdk::Texture::from_filename(&path)
+                    && let Some(d) = gdk::Display::default()
+                {
+                    d.clipboard().set_texture(&t);
+                }
+                self.shelf.add_files(vec![path]);
+                self.peek(Queued::new(Peek::text("camera-photo-symbolic", "Screenshot saved · copied and on the Shelf"), "shelf", 3));
+            }
+            Update::Saved(path) => {
+                let size = std::fs::metadata(&path).map(|m| crate::sysmon::bytes(m.len())).unwrap_or_default();
+                self.shelf.add_files(vec![path]);
+                self.peek(Queued::new(Peek::text("media-record-symbolic", &format!("Recording saved · {size} · on the Shelf")), "shelf", 4));
+            }
+            Update::Recording(on) => {
+                self.rec_since.set(on.then(std::time::Instant::now));
+                self.apps.set_recording(on);
+                self.tools.update_recording(on);
+                self.idle.borrow_mut().set_recording(on.then_some("0:00"));
+                self.retarget();
+            }
+            Update::Cancelled => {}
+            Update::Error(e) => {
+                eprintln!("[cosmic-notch] {e}");
+                self.peek(Queued::new(Peek::text("dialog-warning-symbolic", &e), "apps", 5));
+            }
+        }
+    }
+
+    /// Once a second while recording: the time in the closed notch.
+    fn tick_recording(&self) {
+        if let Some(t) = self.rec_since.get() {
+            let s = t.elapsed().as_secs();
+            let text = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+            self.idle.borrow_mut().set_recording(Some(&text));
+        }
+    }
+
+    /// Samples while the monitor page or an idle slot shows the numbers.
+    fn update_monitor(&self) {
+        let page = self.state.get() == State::Expanded
+            && self.expanded.current_tab().as_deref() == Some("control")
+            && self.control.monitor_shown();
+        let every = if page {
+            Some(Duration::from_secs(2))
+        } else if self.idle.borrow().uses_monitor() {
+            Some(Duration::from_secs(3))
+        } else {
+            None
+        };
+        if self.monitor_every.replace(every) != every {
+            let _ = self.sysmon_cmd.send(crate::sysmon::Command::Every(every));
+        }
+    }
+
+    /// A notification was clicked: bring its app to the front (or start it).
+    fn open_note_app(self: &Rc<Self>, app: &str, desktop: Option<&str>) {
+        let key = super::views::apps::window_for_note(&self.windows.borrow(), app, desktop);
+        if let Some(k) = key {
+            let _ = self.win_cmd.send(crate::system::windows::Command::Activate(k));
+            self.collapse();
+        } else if super::views::apps::launch_for_note(desktop) {
+            self.collapse();
+        }
+    }
+
+    // ---- Drive -----------------------------------------------------------------
+
+    fn on_drive(self: &Rc<Self>, u: crate::google::drive::Update) {
+        use crate::google::drive::Update;
+        let failed = matches!(u, Update::UploadFailed(..));
+        let done = matches!(u, Update::Uploaded(_) | Update::UploadFailed(..));
+        if let Some(text) = self.drive.apply(u) {
+            if done {
+                self.shelf.phone.flash(&text, failed);
+            }
+            let icon = if failed { "dialog-warning-symbolic" } else { "folder-remote-symbolic" };
+            self.peek(Queued::new(Peek::text(icon, &text), "drive", 4));
+        }
     }
 
     // ---- finance and the day at a glance ------------------------------------

@@ -43,7 +43,7 @@ impl Default for FinanceConfig {
 }
 
 /// Tabs of the open notch, in order.
-pub const ALL_TABS: [&str; 8] = ["home", "music", "calendar", "mail", "focus", "shelf", "control", "ai"];
+pub const ALL_TABS: [&str; 10] = ["home", "music", "calendar", "mail", "drive", "focus", "shelf", "apps", "control", "ai"];
 
 /// Phone transfer over LocalSend (plan.md 11.4). Changes apply on restart.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -157,11 +157,13 @@ pub struct GoogleConfig {
     pub meeting_peek_min: u32,
     /// Peek in the closed notch when new mail arrives.
     pub mail_peeks: bool,
+    /// The Drive tab, uploads from the Shelf, and Drive access at sign-in.
+    pub drive: bool,
 }
 
 impl Default for GoogleConfig {
     fn default() -> Self {
-        Self { calendar_poll_min: 5, gmail_poll_min: 2, meeting_peek_min: 5, mail_peeks: true }
+        Self { calendar_poll_min: 5, gmail_poll_min: 2, meeting_peek_min: 5, mail_peeks: true, drive: false }
     }
 }
 
@@ -318,7 +320,20 @@ pub enum Slot {
     Markets,
     /// Network, Bluetooth, Do Not Disturb and battery.
     Status,
+    /// The NVIDIA GPU's load and temperature: "GPU 12% 54°".
+    Gpu,
+    /// Download and upload speed: "↓1.2M ↑30K".
+    Net,
+    /// The CPU's temperature: "CPU 61°".
+    Temp,
     Empty,
+}
+
+impl Slot {
+    /// Needs the system monitor running.
+    pub fn uses_monitor(self) -> bool {
+        matches!(self, Slot::Gpu | Slot::Net | Slot::Temp)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -339,14 +354,14 @@ monitor = ""              # connector name, e.g. "eDP-1"; empty = let COSMIC cho
 style = "hanging"         # "hanging" (over the panel, shows the clock) or "floating" (below the panel)
 floating_gap = 6          # px between the panel and the floating pill
 idle_height = 36          # 28–48
-idle_left = "clock"       # clock | date | weather | markets | cpu | ram | workspaces | status | empty
+idle_left = "clock"       # clock | date | weather | markets | cpu | ram | gpu | net | temp | workspaces | status | empty
 idle_right = "status"
 open_on = "hover"         # "hover" or "click"
 hover_delay_ms = 150
 remember_tab = true       # reopen on the tab you used last
 fast_animations = false
 color = "black"           # black | accent-soft | accent-full
-tabs = ["home", "music", "calendar", "mail", "focus", "shelf", "control", "ai"]  # which, in order
+tabs = ["home", "music", "calendar", "mail", "drive", "focus", "shelf", "apps", "control", "ai"]  # which, in order
 
 [media]
 preferred_player = ""     # e.g. "chromium" or "firefox"; empty = whatever is playing
@@ -370,6 +385,7 @@ calendar_poll_min = 5     # minutes between calendar checks
 gmail_poll_min = 2        # minutes between inbox checks
 meeting_peek_min = 5      # show the next meeting in the closed notch this long before; 0 = never
 mail_peeks = true         # show new mail in the closed notch
+drive = false             # Drive tab and uploads; asks for Drive access at the next sign-in
 
 [notifications]           # other apps' notifications (WhatsApp, Discord …) as one-line peeks
 show = true

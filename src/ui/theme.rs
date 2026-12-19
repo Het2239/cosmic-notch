@@ -334,6 +334,8 @@ image.round {{ border-radius: 999px; }}
 .home-down {{ color: #ff7a7a; font-size: 12px; font-weight: 700; }}
 .cc-tab-chip {{ background: rgba(255,255,255,0.06); color: rgba(255,255,255,0.55); border: none; box-shadow: none; border-radius: 999px; min-height: 0; padding: 3px 10px; font-size: 12px; }}
 .cc-tab-chip:checked {{ background: alpha({accent}, 0.30); color: #fff; }}
+.drive-star {{ color: #ffd36b; }}
+.drive-icon {{ color: {accent}; }}
 /* Shelf */
 .shelf-drop {{ border-radius: 14px; border: 1.5px dashed rgba(255,255,255,0.14); padding: 4px; }}
 .shelf-drop.hover {{ border-color: {accent}; background: alpha({accent}, 0.10); }}
@@ -355,6 +357,22 @@ image.shelf-thumb {{ border-radius: 6px; }}
 .phone-trust label {{ font-size: 12px; color: rgba(255,255,255,0.7); }}
 .phone-bar trough {{ min-height: 4px; border-radius: 2px; background: rgba(255,255,255,0.12); border: none; }}
 .phone-bar progress {{ min-height: 4px; border-radius: 2px; background: {accent}; border: none; }}
+/* Apps */
+.app-tile {{ background: transparent; border: none; box-shadow: none; border-radius: 12px; padding: 6px 2px 2px; }}
+.app-tile:hover {{ background: rgba(255,255,255,0.08); }}
+.app-name {{ font-size: 11px; color: rgba(255,255,255,0.8); }}
+.app-running {{ min-width: 4px; min-height: 4px; border-radius: 2px; background: {accent}; }}
+.rec-dot {{ min-width: 9px; min-height: 9px; border-radius: 5px; background: #ff4d4d; animation: rec-pulse 1.1s ease-in-out infinite alternate; }}
+@keyframes rec-pulse {{ from {{ opacity: 1; }} to {{ opacity: 0.3; }} }}
+/* System monitor */
+.mon-name {{ font-size: 12px; font-weight: 700; color: rgba(255,255,255,0.55); }}
+.mon-value {{ font-size: 12px; color: #fff; font-feature-settings: "tnum"; }}
+.mon-top {{ font-size: 11px; color: rgba(255,255,255,0.5); }}
+.mon-bar {{ min-width: 30px; }}
+.mon-bar trough {{ min-width: 30px; min-height: 6px; border-radius: 3px; background: rgba(255,255,255,0.10); border: none; }}
+.mon-bar progress {{ min-height: 6px; min-width: 0; margin: 0; border-radius: 3px; background: {accent}; border: none; }}
+.mon-bar.warm progress {{ background: #ffb648; }}
+.mon-bar.hot progress {{ background: #ff5f5f; }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{ background: rgba(255,255,255,0.2); min-width: 4px; border-radius: 4px; }}
 "#

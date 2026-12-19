@@ -53,6 +53,9 @@ struct Snapshot {
     phone_devices: Vec<(String, String)>,
     /// The watchlist: (symbol, price, change).
     quotes: Vec<(String, String, String)>,
+    /// Open windows, most recently used first.
+    windows: crate::system::windows::State,
+    recording: bool,
 }
 
 struct Inner {
@@ -67,6 +70,8 @@ struct Inner {
     focus: OnceLock<async_channel::Sender<crate::focus::Command>>,
     clipboard: OnceLock<UnboundedSender<crate::system::clipboard::Command>>,
     phone: OnceLock<UnboundedSender<crate::localsend::Command>>,
+    windows: OnceLock<UnboundedSender<crate::system::windows::Command>>,
+    capture: OnceLock<UnboundedSender<crate::capture::Command>>,
 }
 
 /// Cheap to clone; safe to use from any thread.
@@ -92,7 +97,7 @@ impl Tools {
         media: UnboundedSender<media::Command>,
         ws: UnboundedSender<workspaces::Command>,
     ) -> Self {
-        Tools(Arc::new(Inner { snap: Mutex::default(), sys, media, ws, google: OnceLock::new(), schedule: OnceLock::new(), focus: OnceLock::new(), clipboard: OnceLock::new(), phone: OnceLock::new() }))
+        Tools(Arc::new(Inner { snap: Mutex::default(), sys, media, ws, google: OnceLock::new(), schedule: OnceLock::new(), focus: OnceLock::new(), clipboard: OnceLock::new(), phone: OnceLock::new(), windows: OnceLock::new(), capture: OnceLock::new() }))
     }
 
     /// Turns on the focus timer and quick log functions.
@@ -115,6 +120,20 @@ impl Tools {
         if let Some(c) = cmd {
             let _ = self.0.phone.set(c);
         }
+    }
+
+    /// Turns on the window, app and screen capture functions.
+    pub fn set_desktop(&self, windows: UnboundedSender<crate::system::windows::Command>, capture: UnboundedSender<crate::capture::Command>) {
+        let _ = self.0.windows.set(windows);
+        let _ = self.0.capture.set(capture);
+    }
+
+    pub fn update_windows(&self, st: &crate::system::windows::State) {
+        self.snap().windows = st.clone();
+    }
+
+    pub fn update_recording(&self, on: bool) {
+        self.snap().recording = on;
     }
 
     pub fn update_quotes(&self, q: Vec<(String, String, String)>) {
@@ -172,10 +191,12 @@ impl Tools {
 
     /// Runs one call. The result goes back to the model; the note to the UI.
     pub async fn call(&self, name: &str, args: &Value) -> (Value, Done) {
-        let result = if name.starts_with("calendar_") || name.starts_with("gmail_") {
+        let result = if name.starts_with("calendar_") || name.starts_with("gmail_") || name.starts_with("drive_") {
             self.run_google(name, args).await
         } else if name == "quote" {
             self.quote(args).await
+        } else if name == "system_stats" {
+            self.system_stats().await
         } else {
             self.run(name, args)
         };
@@ -190,6 +211,144 @@ impl Tools {
             Err(e) => (json!({"ok": false, "error": e}), format!("Couldn't {}: {e}", describe(name)), false),
         };
         (response, Done { note, ok })
+    }
+
+    /// CPU, memory, disks, network, temperatures, the GPU and the busiest programs.
+    async fn system_stats(&self) -> Result<(String, Option<Value>), String> {
+        use crate::sysmon::{self, Gpu};
+        let s = tokio::task::spawn_blocking(sysmon::snapshot).await.map_err(|e| e.to_string())?;
+        let gpu = match &s.gpu {
+            Gpu::On(g) => json!({"name": g.name, "load_percent": g.load, "memory": format!("{} of {}", sysmon::bytes(g.mem_used), sysmon::bytes(g.mem_total)),
+                "temperature_c": g.temp, "power_watts": g.power.map(|w| w.round())}),
+            Gpu::Asleep(_) => json!("asleep (powered down by the driver)"),
+            Gpu::None => json!(null),
+        };
+        Ok((
+            "Checked the system".into(),
+            Some(json!({
+                "cpu_percent": s.cpu.round(), "cores": s.cores, "cpu_temperature_c": s.cpu_temp.map(f32::round),
+                "memory": format!("{} of {} ({:.0}%)", sysmon::bytes(s.mem_used), sysmon::bytes(s.mem_total), s.mem_percent()),
+                "swap": format!("{} of {}", sysmon::bytes(s.swap_used), sysmon::bytes(s.swap_total)),
+                "disks": s.disks.iter().map(|d| json!({"mount": d.mount, "used": sysmon::bytes(d.used), "size": sysmon::bytes(d.total),
+                    "percent": sysmon::percent(d.used, d.total).round()})).collect::<Vec<_>>(),
+                "network": {"download_per_s": sysmon::bytes(s.net_down as u64), "upload_per_s": sysmon::bytes(s.net_up as u64)},
+                "ssd_temperature_c": s.disk_temp.map(f32::round),
+                "gpu": gpu,
+                "busiest_programs": s.top.iter().map(|p| json!({"name": p.name, "cpu_percent_of_one_core": p.cpu.round(), "memory": sysmon::bytes(p.mem)})).collect::<Vec<_>>(),
+            })),
+        ))
+    }
+
+    /// The window `query` names (title or app), most recently used first.
+    fn window_named(&self, query: &str) -> Result<crate::system::windows::Window, String> {
+        let snap = self.snap();
+        let st = &snap.windows;
+        if st.windows.is_empty() {
+            return Err("no windows are open".into());
+        }
+        if query.is_empty() {
+            return Err("say which window".into());
+        }
+        st.find(query).first().map(|w| (*w).clone()).ok_or_else(|| {
+            let names: Vec<String> = st.windows.iter().take(12).map(|w| format!("{} ({})", w.title, w.app_id)).collect();
+            format!("no window matches “{query}”; open: {}", names.join("; "))
+        })
+    }
+
+    fn run_desktop(&self, name: &str, args: &Value) -> Result<(String, Option<Value>), String> {
+        use crate::system::windows::Command;
+        let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_owned();
+        let win = || self.0.windows.get().ok_or_else(|| "windows can't be managed here".to_owned());
+        match name {
+            "open_app" => {
+                let q = s("name");
+                if q.is_empty() {
+                    return Err("say which app".into());
+                }
+                let (id, title) = crate::apps::search(&q, 1).into_iter().next().ok_or_else(|| format!("no installed app matches “{q}”"))?;
+                if args["new_window"].as_bool() != Some(true) {
+                    let open = self.snap().windows.windows.iter().find(|w| crate::apps::window_is_app(&w.app_id, &id)).map(|w| w.key);
+                    if let (Some(k), Ok(tx)) = (open, win()) {
+                        let _ = tx.send(Command::Activate(k));
+                        return Ok((format!("Switched to {title}"), Some(json!("It was already open; it's in front now."))));
+                    }
+                }
+                crate::apps::launch(&id, None)?;
+                Ok((format!("Opened {title}"), None))
+            }
+            "list_windows" => {
+                let snap = self.snap();
+                let list: Vec<Value> = snap
+                    .windows
+                    .windows
+                    .iter()
+                    .map(|w| json!({"title": w.title, "app": w.app_id, "workspace": w.workspace, "active": w.active, "minimised": w.minimized}))
+                    .collect();
+                let spaces: Vec<&str> = snap.windows.workspaces.iter().map(|w| w.name.as_str()).collect();
+                Ok(("Checked the open windows".into(), Some(json!({"windows": list, "workspaces": spaces}))))
+            }
+            "window_action" => {
+                let w = self.window_named(&s("window"))?;
+                let tx = win()?;
+                let label = if w.title.is_empty() { w.app_id.clone() } else { w.title.chars().take(40).collect() };
+                let action = s("action");
+                let cmd = match action.as_str() {
+                    "focus" => Command::Activate(w.key),
+                    "minimise" | "minimize" => Command::SetMinimized(w.key, true),
+                    "restore" => Command::Activate(w.key),
+                    "maximise" | "maximize" => Command::SetMaximized(w.key, true),
+                    "unmaximise" | "unmaximize" => Command::SetMaximized(w.key, false),
+                    "close" => Command::Close(w.key),
+                    "move" => {
+                        let want = s("workspace");
+                        let ws = self
+                            .snap()
+                            .windows
+                            .workspaces
+                            .iter()
+                            .find(|x| x.name == want)
+                            .map(|x| x.key)
+                            .ok_or_else(|| format!("no workspace “{want}”"))?;
+                        Command::MoveTo(w.key, ws)
+                    }
+                    other => return Err(format!("unknown action {other:?}")),
+                };
+                let _ = tx.send(cmd);
+                let verb = match action.as_str() {
+                    "focus" | "restore" => "Switched to",
+                    "close" => "Closed",
+                    "move" => "Moved",
+                    "minimise" | "minimize" => "Minimised",
+                    _ => "Resized",
+                };
+                Ok((format!("{verb} {label}"), None))
+            }
+            "screenshot" => {
+                let tx = self.0.capture.get().ok_or("screenshots aren't available")?;
+                let interactive = s("mode") != "screen";
+                let _ = tx.send(crate::capture::Command::Screenshot { interactive });
+                let how = if interactive { "COSMIC's picker is open: the user chooses an area, a window or the screen." } else { "The whole screen was captured." };
+                Ok(("Taking a screenshot".into(), Some(json!(format!("{how} It's saved to ~/Pictures/Screenshots and put on the notch's shelf.")))))
+            }
+            "screen_record" => {
+                let tx = self.0.capture.get().ok_or("recording isn't available")?;
+                let on = self.snap().recording;
+                match s("action").as_str() {
+                    "start" if on => Err("already recording".into()),
+                    "start" => {
+                        let _ = tx.send(crate::capture::Command::ToggleRecording);
+                        Ok(("Starting a recording".into(), Some(json!("COSMIC asks which screen or window to record; it's saved to ~/Videos/Screencasts as MP4 (no sound)."))))
+                    }
+                    "stop" if !on => Err("nothing is being recorded".into()),
+                    "stop" => {
+                        let _ = tx.send(crate::capture::Command::StopRecording);
+                        Ok(("Stopped recording".into(), None))
+                    }
+                    other => Err(format!("unknown action {other:?}")),
+                }
+            }
+            _ => Err(format!("unknown function {name}")),
+        }
     }
 
     /// A price: one symbol, or the whole watchlist.
@@ -248,6 +407,7 @@ impl Tools {
                 Ok((format!("Opened {}", short_url(&url)), None))
             }
             "reminder_add" | "reminder_list" | "reminder_cancel" | "water_log" => self.run_schedule(name, args),
+            "open_app" | "list_windows" | "window_action" | "screenshot" | "screen_record" => self.run_desktop(name, args),
             "focus" => {
                 use crate::focus::Command;
                 let tx = self.0.focus.get().ok_or("the focus timer isn't available")?;
@@ -552,6 +712,27 @@ impl Tools {
                 let e = calendar::create(g, &title, start, end, &location).await.map_err(not_signed_in)?;
                 Ok((format!("Added “{}” to your calendar", e.title), Some(json!({"start": when(e.start, false), "end": when(e.end, false)}))))
             }
+            "drive_search" => {
+                let q = s("query");
+                let query = if q.is_empty() { google::drive::Query::Recent } else { google::drive::Query::Search(q.clone()) };
+                let files = google::drive::list(g, &query).await.map_err(|e| match e {
+                    google::Error::SignedOut(m) if m.contains("grant access") => {
+                        "Drive needs one more permission: the user can sign in again from the notch's Drive tab".to_owned()
+                    }
+                    google::Error::Api(m) if m.starts_with("turn on this API") => "the Google Drive API is off in the user's Google Cloud project".to_owned(),
+                    e => not_signed_in(e),
+                })?;
+                let list: Vec<Value> = files
+                    .iter()
+                    .take(10)
+                    .map(|f| {
+                        json!({"name": f.name, "link": f.link, "kind": if f.is_folder() { "folder" } else { f.mime.as_str() },
+                            "modified": when(f.modified, false), "owner": if f.owner.is_empty() { "the user" } else { f.owner.as_str() }})
+                    })
+                    .collect();
+                let note = if q.is_empty() { "Checked recent Drive files".to_string() } else { format!("Searched Drive for “{q}”") };
+                Ok((note, Some(json!({"files": list}))))
+            }
             "gmail_unread" => {
                 let n = args["max"].as_f64().unwrap_or(5.0).clamp(1.0, 15.0) as u32;
                 let inbox = gmail::inbox(g, n).await.map_err(not_signed_in)?;
@@ -662,6 +843,16 @@ impl Tools {
 
 /// The function declarations for the Gemini API (text and Live alike).
 pub fn declarations() -> Value {
+    let mut d = all_declarations();
+    if !google::drive_enabled()
+        && let Some(list) = d.as_array_mut()
+    {
+        list.retain(|t| !t["name"].as_str().is_some_and(|n| n.starts_with("drive_")));
+    }
+    d
+}
+
+fn all_declarations() -> Value {
     let f = |name: &str, desc: &str, params: Option<Value>| {
         let mut d = json!({"name": name, "description": desc});
         if let Some(p) = params {
@@ -740,6 +931,38 @@ pub fn declarations() -> Value {
             "required": ["text"],
         }))),
         f("log_today", "Today's quick log notes.", None),
+        f("drive_search", "Find files in the user's Google Drive by name or content (no query: recent files). Open one with open_url and its link.", Some(json!({
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+        }))),
+        f("open_app", "Open an installed app (switches to it when it's already open).", Some(json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "The app's name, e.g. Firefox, Files, Terminal, VS Code."},
+                "new_window": {"type": "boolean", "description": "Start another window even if it's open."},
+            },
+            "required": ["name"],
+        }))),
+        f("list_windows", "The open windows (title, app, workspace) and the workspaces.", None),
+        f("window_action", "Act on an open window: bring it to the front, minimise, maximise, move it to another workspace, or close it (only when the user asks to close).", Some(json!({
+            "type": "object",
+            "properties": {
+                "window": {"type": "string", "description": "Words from its title or app name."},
+                "action": {"type": "string", "enum": ["focus", "minimise", "restore", "maximise", "unmaximise", "move", "close"]},
+                "workspace": {"type": "string", "description": "For move: the workspace's name, e.g. \"2\"."},
+            },
+            "required": ["window", "action"],
+        }))),
+        f("system_stats", "How the computer is doing: CPU, memory, disks, network speed, temperatures, the NVIDIA GPU (load, memory, temperature) and the busiest programs.", None),
+        f("screenshot", "Take a screenshot. It's saved and put on the notch's shelf.", Some(json!({
+            "type": "object",
+            "properties": {"mode": {"type": "string", "enum": ["pick", "screen"], "description": "pick: the user chooses an area or window (default); screen: the whole screen now."}},
+        }))),
+        f("screen_record", "Start or stop recording the screen to a video.", Some(json!({
+            "type": "object",
+            "properties": {"action": {"type": "string", "enum": ["start", "stop"]}},
+            "required": ["action"],
+        }))),
         f("quote", "A price: crypto (BTC, ETH, or crypto:<coingecko id>), a currency pair (USD/INR) or a US stock (AAPL). No symbol: the user's watchlist.", Some(json!({
             "type": "object",
             "properties": {
@@ -857,6 +1080,13 @@ fn describe(name: &str) -> &'static str {
         "clipboard_copy" => "copy that",
         "phone_send" => "send that",
         "quote" => "get that price",
+        "open_app" => "open that app",
+        "list_windows" => "list the windows",
+        "window_action" => "do that to the window",
+        "system_stats" => "check the system",
+        "screenshot" => "take the screenshot",
+        "screen_record" => "record the screen",
+        "drive_search" => "search Drive",
         "calendar_create" => "add the event",
         "gmail_unread" => "check your inbox",
         "gmail_read" => "read that email",

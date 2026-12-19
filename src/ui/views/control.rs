@@ -39,8 +39,11 @@ use crate::ui::views::vslider::VSlider;
 const SLIDER_HOLD: Duration = Duration::from_millis(900);
 /// How long a "tap again" confirmation stays armed.
 const CONFIRM: Duration = Duration::from_secs(4);
+/// Told when the monitor page shows (true) or goes (false).
+type OnShown = Box<dyn Fn(bool)>;
+
 /// Grid pages you can flip between with the dots and arrows.
-const PAGES: [&str; 4] = ["main", "more", "apps", "notch"];
+const PAGES: [&str; 5] = ["main", "more", "stats", "apps", "notch"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum List {
@@ -146,6 +149,10 @@ pub struct ControlView {
     workspaces: RefCell<Option<workspaces::Group>>,
     /// Do Not Disturb and keyboard layout files.
     monitors: RefCell<Vec<gio::FileMonitor>>,
+    /// The system monitor page, and who to tell when it shows or hides.
+    monitor: super::monitor::MonitorPage,
+    on_monitor: RefCell<Option<OnShown>>,
+    monitor_shown: Cell<bool>,
 }
 
 /// A tile: a round icon button and a text area. Wi-Fi and Bluetooth toggle
@@ -418,7 +425,10 @@ impl ControlView {
         pages.add_named(&more, Some("more"));
         pages.add_named(&list_page, Some("list"));
         pages.add_named(&power_page, Some("power"));
-        // ---- page 3: tray apps, and their menus
+        // ---- page 3: the system monitor
+        let monitor = super::monitor::MonitorPage::new();
+        pages.add_named(&monitor.root, Some("stats"));
+        // ---- page 4: tray apps, and their menus
         let tray = TrayPages::new(tray_cmd);
         pages.add_named(&tray.apps, Some("apps"));
         pages.add_named(&tray.menu, Some("traymenu"));
@@ -562,6 +572,9 @@ impl ControlView {
             cfg: RefCell::new(Config::default()),
             workspaces: RefCell::new(None),
             monitors: RefCell::new(Vec::new()),
+            monitor,
+            on_monitor: RefCell::new(None),
+            monitor_shown: Cell::new(false),
         });
         view.me.replace(Rc::downgrade(&view));
         let weak = Rc::downgrade(&view);
@@ -781,6 +794,25 @@ impl ControlView {
         if name != "power" {
             self.disarm();
         }
+        let shown = name == "stats";
+        if self.monitor_shown.replace(shown) != shown
+            && let Some(f) = self.on_monitor.borrow().as_ref()
+        {
+            f(shown);
+        }
+    }
+
+    /// `f(true)` when the system monitor page shows, `f(false)` when it goes.
+    pub fn set_on_monitor(&self, f: impl Fn(bool) + 'static) {
+        self.on_monitor.replace(Some(Box::new(f)));
+    }
+
+    pub fn monitor_shown(&self) -> bool {
+        self.monitor_shown.get()
+    }
+
+    pub fn set_stats(&self, s: &crate::sysmon::Stats) {
+        self.monitor.set(s);
     }
 
     fn close_subpage(&self) {
@@ -909,6 +941,7 @@ impl ControlView {
         self.lyrics_tile.set(c.media.lyrics, "audio-x-generic-symbolic", if c.media.lyrics { "On" } else { "Off" });
         self.setting_chips.set(true);
         for (name, chip) in &self.tab_chips {
+            chip.set_visible(*name != "drive" || c.google.drive);
             chip.set_active(c.notch.tabs.is_empty() || c.notch.tabs.iter().any(|t| t == name));
         }
         self.setting_chips.set(false);

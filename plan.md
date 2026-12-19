@@ -577,12 +577,41 @@ Send and receive files and text with the phone over the local network.
 - AI tool `drive_search` ("find my resume on Drive" → results, opens the chosen one).
 - Scopes: `drive.readonly` to see and search everything, `drive.file` to upload. Both are added to the consent screen and need one more sign-in; the Drive API must be switched on in Google Cloud.
 
+**As built (phase 13):** a **Drive** tab between Mail and Focus, from `src/google/drive.rs` and `ui/views/drive.rs`.
+- **Browsing:** Recent / Starred chips, search (name or content), refresh and "open Google Drive". A click opens a file in the browser; hovering shows "copy link". Rows show edited time, size and the owner if it isn't you.
+- **Uploading:** files dropped on the tab go to My Drive (a resumable upload streamed in one go, with progress), and the link is copied. The notch stays on Drive while you drag. Shelf files have an "Upload to Google Drive" button. Folders aren't uploaded yet.
+- **Sign-in:** the Drive scopes `drive.readonly` and `drive.file` are added to the sign-in. Drive runs as its own service, so an older sign-in without them gives "Drive needs one more permission", with a "Sign in again" button, without signing Calendar and Mail out. A Drive API switched off in Google Cloud gets its own page with a link and Try again.
+- **AI tool:** `drive_search` (no query: recent files); `open_url` opens the result.
+- **Off by default** (since phase 14): `[google] drive = true` brings back the tab, the Shelf's upload button and the AI tool, and adds the Drive scopes to the next sign-in.
+
 ### 11.7 Super controller extras (phase 14)
 - **App launcher:** type to search installed apps (`.desktop` files), recent apps first; AI tool `open_app`.
 - **Window switcher:** every open window, from `ext-foreign-toplevel-list-v1` plus COSMIC's toplevel-management protocol: activate, minimise, close, move to workspace. AI tools `list_windows`, `focus_window`.
 - **Screenshots and recording:** area / window / screen through the XDG screenshot and screencast portals; the result lands on the shelf.
 - **System monitor:** CPU, RAM, disk, network speed, temperatures and the RTX's load, VRAM and temperature (NVML); idle slots and a Control tab page. AI tool `system_stats`.
 - **More AI tools** for all of the above, so the whole PC can be run by voice.
+
+**As built (phase 14):**
+- **Apps tab** (`ui/views/apps.rs`, `apps.rs`):
+  - One search covers installed apps (GIO, Flatpak included) and open windows; Enter opens the best match.
+  - Apps you open from the notch rank first (`apps.json`; a count that halves every two weeks).
+  - Clicking an app switches to its window when it's open; right-click starts a new one. A dot marks apps that are running.
+  - Shortcut: `cosmic-notch apps`.
+- **Windows** (`system/windows.rs`):
+  - A separate Wayland connection uses `ext-foreign-toplevel-list-v1`, `zcosmic_toplevel_info_v1` (state and workspace) and `zcosmic_toplevel_manager_v1`.
+  - Actions: focus, minimise/restore, maximise, move to workspace (`move_to_ext_workspace`) and close.
+  - The list is ordered by last use.
+- **Capture** (`capture.rs`):
+  - Screenshots go through the Screenshot portal (COSMIC's area/window/screen picker). They're saved in ~/Pictures/Screenshots, copied to the clipboard and added to the Shelf.
+  - Recording uses the ScreenCast portal for a PipeWire node, then `gst-launch-1.0` (NVENC `nvh264enc`, else VA-API, openh264 or x264) writes MP4 to ~/Videos/Screencasts. There's no sound.
+  - While recording, the closed notch shows a pulsing red dot and the time. Stop from the Apps tab, by running `cosmic-notch record` again, or through the AI.
+  - CLI: `cosmic-notch screenshot` and `cosmic-notch record`.
+- **System monitor** (`sysmon.rs`, `ui/views/monitor.rs`):
+  - A third Control page shows CPU (and temperature), RAM, the GPU (load, temperature, watts) and VRAM through NVML. It also shows disks, network speed, the SSD temperature and the busiest programs.
+  - It samples only while the page or a `gpu` / `net` / `temp` idle slot shows the numbers.
+  - A GPU that runtime PM has put to sleep stays asleep.
+- **Notifications:** clicking one in Home brings its app to the front. For a web app, that's the browser window whose title names it; if nothing is open, the app starts.
+- **AI tools:** `open_app`, `list_windows`, `window_action`, `system_stats`, `screenshot` and `screen_record`.
 
 ### 11.8 Looks (phase 15)
 - **Music styles:** clean (today), **retro cassette** and **vinyl**. Original drawings in GSK whose reels or record turn with the real playback position, pausing with the music.

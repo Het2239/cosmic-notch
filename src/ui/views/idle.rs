@@ -64,6 +64,12 @@ pub struct IdleView {
     focus_label: gtk::Label,
     focus_progress: Rc<std::cell::Cell<f64>>,
     focus_on: bool,
+    /// The latest system monitor reading, for `gpu`, `net` and `temp` slots.
+    stats: Option<crate::sysmon::Stats>,
+    /// Recording the screen: a red dot and the time on the left.
+    rec: gtk::Box,
+    rec_label: gtk::Label,
+    rec_on: bool,
 }
 
 impl IdleView {
@@ -115,6 +121,18 @@ impl IdleView {
         focus.set_margin_end(14);
         focus.append(&focus_ring);
         focus.append(&focus_label);
+        let rec_dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        rec_dot.add_css_class("rec-dot");
+        rec_dot.set_size_request(9, 9);
+        rec_dot.set_valign(gtk::Align::Center);
+        let rec_label = gtk::Label::new(Some("0:00"));
+        rec_label.add_css_class("focus-mini");
+        let rec = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+        rec.set_valign(gtk::Align::Center);
+        rec.set_margin_start(16);
+        rec.append(&rec_dot);
+        rec.append(&rec_label);
+        rec.set_tooltip_text(Some("Recording the screen"));
         let peek = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         peek.set_valign(gtk::Align::Center);
         peek.append(&peek_icon);
@@ -131,6 +149,10 @@ impl IdleView {
             focus_label,
             focus_progress,
             focus_on: false,
+            stats: None,
+            rec,
+            rec_label,
+            rec_on: false,
             root,
             left: SlotView::new(),
             right: SlotView::new(),
@@ -187,6 +209,28 @@ impl IdleView {
             self.focus_on = on;
             self.layout();
         }
+    }
+
+    /// Recording the screen ("1:23" so far), or `None` when not.
+    pub fn set_recording(&mut self, elapsed: Option<&str>) {
+        let on = elapsed.is_some();
+        if let Some(t) = elapsed {
+            self.rec_label.set_label(t);
+        }
+        if self.rec_on != on {
+            self.rec_on = on;
+            self.layout();
+        }
+    }
+
+    /// A system monitor reading for `gpu`, `net` and `temp` slots.
+    pub fn set_stats(&mut self, s: &crate::sysmon::Stats) {
+        self.stats = Some(s.clone());
+    }
+
+    /// Whether a slot needs the system monitor.
+    pub fn uses_monitor(&self) -> bool {
+        self.slots.0.uses_monitor() || self.slots.1.uses_monitor()
     }
 
     /// The weather for `weather` slots.
@@ -252,6 +296,27 @@ impl IdleView {
             self.root.set_center_widget(Some(&self.peek));
             return;
         }
+        // Recording takes the left; the right keeps the timer, the music or a slot.
+        if self.rec_on {
+            self.root.set_start_widget(Some(&self.rec));
+            let end: Option<&gtk::Widget> = if self.focus_on {
+                Some(self.focus.upcast_ref())
+            } else if self.media {
+                Some(self.bars.upcast_ref())
+            } else if right != Slot::Empty {
+                r.set_margin_end(16);
+                Some(r.upcast_ref())
+            } else if left != Slot::Empty {
+                l.set_margin_start(0);
+                l.set_margin_end(16);
+                Some(l.upcast_ref())
+            } else {
+                None
+            };
+            self.root.set_end_widget(end);
+            return;
+        }
+        l.set_margin_end(0);
         if self.media {
             l.set_margin_start(0);
             r.set_margin_end(0);
@@ -295,6 +360,10 @@ impl IdleView {
         }
         let (left, right) = self.slots;
         let (lw, rw) = (self.slot_width(left), self.slot_width(right));
+        if self.rec_on {
+            let other = if self.focus_on { 80.0 } else if self.media { 50.0 } else if right != Slot::Empty { rw } else { lw };
+            return (other + 70.0 + 80.0).max(220.0);
+        }
         if self.focus_on && !self.media {
             return (lw + 80.0 + 70.0).max(220.0);
         }
@@ -319,6 +388,8 @@ impl IdleView {
             Slot::Weather => (self.weather.chars().count() as f32 * 7.5).max(40.0),
             // The widest entry, so the pill doesn't jump as they turn.
             Slot::Markets => (self.markets.iter().map(|m| m.chars().count()).max().unwrap_or(0) as f32 * 7.2).max(40.0),
+            Slot::Gpu => 95.0,
+            Slot::Net => 105.0,
             _ => 70.0,
         }
     }
@@ -353,6 +424,20 @@ impl IdleView {
             }
             Slot::Cpu => self.cpu.sample().map_or_else(String::new, |p| format!("CPU {p:.0}%")),
             Slot::Ram => ram_percent().map_or_else(String::new, |p| format!("RAM {p:.0}%")),
+            Slot::Gpu => match self.stats.as_ref().map(|s| &s.gpu) {
+                Some(crate::sysmon::Gpu::On(g)) => match g.temp {
+                    Some(t) => format!("GPU {}% {t}°", g.load),
+                    None => format!("GPU {}%", g.load),
+                },
+                Some(crate::sysmon::Gpu::Asleep(_)) => "GPU asleep".into(),
+                _ => String::new(),
+            },
+            Slot::Net => self
+                .stats
+                .as_ref()
+                .map(|s| format!("↓{} ↑{}", crate::sysmon::speed(s.net_down), crate::sysmon::speed(s.net_up)))
+                .unwrap_or_default(),
+            Slot::Temp => self.stats.as_ref().and_then(|s| s.cpu_temp).map(|t| format!("CPU {t:.0}°")).unwrap_or_default(),
         }
     }
 }

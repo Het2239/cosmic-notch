@@ -122,7 +122,11 @@ pub struct HomeView {
     has_quotes: Cell<bool>,
     note_on: Cell<bool>,
     key_on: Cell<bool>,
+    /// A notification was clicked: (app name, desktop entry).
+    on_note: Rc<RefCell<Option<NoteClick>>>,
 }
+
+type NoteClick = Box<dyn Fn(&str, Option<&str>)>;
 
 impl HomeView {
     /// `on_open`: a card wants its tab. `on_key`: a Finnhub key was typed.
@@ -291,6 +295,7 @@ impl HomeView {
             has_quotes: Cell::new(false),
             note_on: Cell::new(false),
             key_on: Cell::new(false),
+            on_note: Rc::default(),
         });
         let on_open: Rc<dyn Fn(&'static str)> = Rc::new(on_open);
         for i in 0..4 {
@@ -555,6 +560,11 @@ impl HomeView {
         (self.on_resize)();
     }
 
+    /// Clicking a notification calls `f(app, desktop entry)`.
+    pub fn set_on_note(&self, f: impl Fn(&str, Option<&str>) + 'static) {
+        self.on_note.replace(Some(Box::new(f)));
+    }
+
     /// Adds a notification to the top of the list.
     pub fn push_notification(&self, n: &Notification, texture: Option<&gdk::Texture>) {
         self.notes_empty.set_visible(false);
@@ -606,6 +616,16 @@ impl HomeView {
         }
         row.append(&img);
         row.append(&text);
+        row.set_tooltip_text(Some("Click to open"));
+        let click = gtk::GestureClick::new();
+        let (on_note, app, desktop) = (self.on_note.clone(), n.app.clone(), n.desktop_entry.clone());
+        click.connect_released(move |g, _, _, _| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            if let Some(f) = on_note.borrow().as_ref() {
+                f(&app, desktop.as_deref());
+            }
+        });
+        row.add_controller(click);
         self.notes.prepend(&row);
         let mut h = self.history.borrow_mut();
         h.insert(0, row.upcast());

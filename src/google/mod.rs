@@ -7,16 +7,29 @@
 
 pub mod auth;
 pub mod calendar;
+pub mod drive;
 pub mod gmail;
 pub mod tasks;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::{runtime, secrets};
+
+/// `[google] drive`: set from the config, read by sign-in and the AI tools.
+static DRIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_drive_enabled(on: bool) {
+    DRIVE.store(on, Ordering::Relaxed);
+}
+
+pub fn drive_enabled() -> bool {
+    DRIVE.load(Ordering::Relaxed)
+}
 
 const CLIENT_KIND: &str = "google-oauth-client";
 const REFRESH_KIND: &str = "google-refresh-token";
@@ -102,7 +115,7 @@ impl Google {
     }
 
     /// A valid access token, refreshing it when needed.
-    async fn token(&self) -> Result<String, Error> {
+    pub(crate) async fn token(&self) -> Result<String, Error> {
         self.load(false).await;
         let mut a = self.0.lock().await;
         if let Some((t, until)) = &a.access
