@@ -729,4 +729,8 @@ Send and receive files and text with the phone over the local network.
   - The package was unpacked and run (bundled library found, launcher works); `sudo apt install` itself isn't tested here.
 - **Docs:** README.md (features, install, setup, settings, shortcuts, troubleshooting, credits).
 - **LICENSE:** GPL-3.0 (see 4.12).
+- **Restart the notch:** the ↻ button at the end of the tab chips on Control's notch settings page, or `cosmic-notch restart` (`src/restart.rs`).
+  - Under the session launcher, the notch exits with 75. The launcher exports `COSMIC_NOTCH_LAUNCHER=$$`, and the notch checks that this PID is its parent. The launcher then starts it again at once, without counting a crash.
+  - Started any other way, the notch leaves a `setsid sh` helper. The helper waits up to 10 s for the old PID to go, then runs `current_exe()` (" (deleted)" stripped), so a rebuilt binary is picked up.
+  - Both paths were tested with the dev app ID.
 - **Not done:** a settings panel beyond Control's notch page (the rest is in `config.toml`, applied on save). Error and limit states are the ones built in earlier phases: Gemini falls back to another model, and Google, phone and weather errors show in their tabs.

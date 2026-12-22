@@ -103,6 +103,7 @@ Bind these in COSMIC Settings → Keyboard → Custom shortcuts:
 | `cosmic-notch screenshot` | Take a screenshot |
 | `cosmic-notch record` | Start or stop a screen recording |
 | `cosmic-notch quit` | Close the notch |
+| `cosmic-notch restart` | Restart the notch (also the ↻ button in Control → notch settings) |
 | `cosmic-notch restore-panel` | Bring COSMIC's top panel back |
 
 ## If something goes wrong

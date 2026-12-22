@@ -471,6 +471,18 @@ impl ControlView {
             tabs_row.append(&chip);
             tab_chips.push((t, chip));
         }
+        // Restart the notch (not the PC: that's on the power page).
+        let restart_b = gtk::Button::from_icon_name("view-refresh-symbolic");
+        restart_b.add_css_class("cc-tab-chip");
+        restart_b.add_css_class("cc-restart");
+        restart_b.set_tooltip_text(Some("Restart the notch"));
+        restart_b.set_focus_on_click(false);
+        restart_b.connect_clicked(|_| {
+            if let Some(app) = gtk::gio::Application::default().and_downcast::<gtk::Application>() {
+                crate::restart::request(&app);
+            }
+        });
+        tabs_row.append(&restart_b);
         let notch_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
         notch_box.append(&notch_page);
         notch_box.append(&tabs_row);

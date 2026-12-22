@@ -16,6 +16,7 @@ mod lyrics;
 mod media;
 mod notify;
 mod quicklog;
+mod restart;
 mod runtime;
 mod schedule;
 mod secrets;
@@ -37,10 +38,11 @@ thread_local! {
     static NOTCH: RefCell<Option<Rc<ui::notch::Notch>>> = const { RefCell::new(None) };
 }
 
-const USAGE: &str = "usage: cosmic-notch [toggle | quit | ai | voice | clipboard | apps | screenshot | record | restore-panel | google-login | google-logout]
+const USAGE: &str = "usage: cosmic-notch [toggle | quit | restart | ai | voice | clipboard | apps | screenshot | record | restore-panel | google-login | google-logout]
   (no command)  start the notch
   toggle        open or close the notch
   quit          close the running notch (scripts/autostart.sh restart uses it)
+  restart       restart the running notch (also in Control, on the notch settings page)
   ai            open the AI tab, ready to type (`gemini` works too)
   voice         start talking to the AI; run again to stop
   clipboard     open the clipboard history, ready to search (try Super+V)
@@ -117,6 +119,13 @@ fn main() -> glib::ExitCode {
             app.quit();
             return glib::ExitCode::SUCCESS;
         }
+        if args.first().map(String::as_str) == Some("restart") {
+            // Restarts the running notch; with none running, this one starts.
+            if NOTCH.with(|n| n.borrow().is_some()) {
+                restart::request(app);
+                return glib::ExitCode::SUCCESS;
+            }
+        }
         let notch = NOTCH.with(|n| {
             if n.borrow().is_none() {
                 n.replace(Some(ui::notch::Notch::new(app)));
@@ -124,7 +133,7 @@ fn main() -> glib::ExitCode {
             n.borrow().clone().expect("notch")
         });
         match args.first().map(String::as_str) {
-            None => {}
+            None | Some("restart") => {}
             Some("toggle") => notch.toggle(),
             Some("ai" | "gemini") => notch.open_gemini(),
             Some("voice") => notch.voice(),
@@ -166,5 +175,5 @@ fn main() -> glib::ExitCode {
             }
         });
     });
-    app.run()
+    restart::exit_code(app.run())
 }

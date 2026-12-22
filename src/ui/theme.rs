@@ -343,6 +343,8 @@ image.round {{ border-radius: 999px; }}
 .home-down {{ color: #ff7a7a; font-size: 12px; font-weight: 700; }}
 .cc-tab-chip {{ background: rgba(255,255,255,0.06); color: rgba(255,255,255,0.55); border: none; box-shadow: none; border-radius: 999px; min-height: 0; padding: 3px 10px; font-size: 12px; }}
 .cc-tab-chip:checked {{ background: alpha({accent}, 0.30); color: #fff; }}
+.cc-restart {{ margin-left: 6px; padding: 3px 8px; color: rgba(255,255,255,0.8); }}
+.cc-restart:hover {{ background: rgba(255,255,255,0.14); }}
 .drive-star {{ color: #ffd36b; }}
 .drive-icon {{ color: {accent}; }}
 /* Shelf */
